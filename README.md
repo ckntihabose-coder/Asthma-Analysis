@@ -9,9 +9,9 @@ Corneille Killy Ntihabose, MD, MPHa,b†,*, Hayley Lawrence, MSC, LLMa,c†, Mar
 Authors’ names and affiliations:
 
 - Corneille Killy Ntihabose, MD, MPH
-- a School of Population and Public Health, University of British Columbia, 2206 East Mall, Vancouver, BC V6T 1Z3, Canada
-- b Centre for Health Services and Policy Research, University of British Columbia, 2206 East Mall, Vancouver, BC V6T 1Z3, Canada
-- Email: nckilly@student.ubc.ca, ckntihabose@gmail.com
+ a School of Population and Public Health, University of British Columbia, 2206 East Mall, Vancouver, BC V6T 1Z3, Canada
+ b Centre for Health Services and Policy Research, University of British Columbia, 2206 East Mall, Vancouver, BC V6T 1Z3, Canada
+ Email: nckilly@student.ubc.ca, ckntihabose@gmail.com
 
 *Hayley Lawrence, MSC, LLM
 *a School of Population and Public Health, University of British Columbia, 2206 East Mall, Vancouver, BC V6T 1Z3, Canada
