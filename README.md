@@ -23,9 +23,9 @@ The analysis estimates the association between active asthma and all-cause morta
 - Missing data : 29.1% of the cohort missing ≥ 1 covariate; 30 imputed datasets
 
 **Repository contents**
-1.CodeBeaver_16122026.Rmd:	Full analysis: data download, harmonization, cohort derivation, imputation, models and figures
-2.CodeBeaver_16122026.html:	Rendered report with all code and output
-3.README.md	: This file
+1. CodeBeaver_16122026.Rmd:	Full analysis: data download, harmonization, cohort derivation, imputation, models and figures
+2. CodeBeaver_16122026.html:	Rendered report with all code and output
+3. README.md	: This file
 
 **Requirements**
 R ≥ [version] (developed with R [version]; see sessionInfo() at the end of the report)
