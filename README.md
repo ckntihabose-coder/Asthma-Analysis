@@ -1,17 +1,17 @@
 # Asthma-Analysis
 Sleep duration, asthma and all-cause mortality in US adults (NHANES 2005–2018)
 
-*Analysis code for the study "Role of sleep duration in modifying the association between asthma and all-cause mortality", using the National Health and Nutrition Examination Survey (NHANES) 2005–2018 linked to the National Death Index through 31 December 2019.
+- Analysis code for the study "Role of sleep duration in modifying the association between asthma and all-cause mortality", using the National Health and Nutrition Examination Survey (NHANES) 2005–2018 linked to the National Death Index through 31 December 2019.
 
 **Research Team**:
 Corneille Killy Ntihabose, MD, MPHa,b†,*, Hayley Lawrence, MSC, LLMa,c†, Marnie Yimeng Wang, MPHa,d 
 
 Authors’ names and affiliations:
 
-*Corneille Killy Ntihabose, MD, MPH
-*a School of Population and Public Health, University of British Columbia, 2206 East Mall, Vancouver, BC V6T 1Z3, Canada
-*b Centre for Health Services and Policy Research, University of British Columbia, 2206 East Mall, Vancouver, BC V6T 1Z3, Canada
-*Email: nckilly@student.ubc.ca, ckntihabose@gmail.com
+- Corneille Killy Ntihabose, MD, MPH
+- a School of Population and Public Health, University of British Columbia, 2206 East Mall, Vancouver, BC V6T 1Z3, Canada
+- b Centre for Health Services and Policy Research, University of British Columbia, 2206 East Mall, Vancouver, BC V6T 1Z3, Canada
+- Email: nckilly@student.ubc.ca, ckntihabose@gmail.com
 
 *Hayley Lawrence, MSC, LLM
 *a School of Population and Public Health, University of British Columbia, 2206 East Mall, Vancouver, BC V6T 1Z3, Canada
