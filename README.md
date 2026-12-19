@@ -8,21 +8,9 @@ Corneille Killy Ntihabose, MD, MPHa,b†,*, Hayley Lawrence, MSC, LLMa,c†, Mar
 
 Authors’ names and affiliations:
 
-- Corneille Killy Ntihabose, MD, MPH
- a School of Population and Public Health, University of British Columbia, 2206 East Mall, Vancouver, BC V6T 1Z3, Canada
- b Centre for Health Services and Policy Research, University of British Columbia, 2206 East Mall, Vancouver, BC V6T 1Z3, Canada
- Email: nckilly@student.ubc.ca, ckntihabose@gmail.com
-
-*Hayley Lawrence, MSC, LLM
-*a School of Population and Public Health, University of British Columbia, 2206 East Mall, Vancouver, BC V6T 1Z3, Canada
-*c Centre for Clinical Epidemiology & Evaluation, 828 W 10th Ave, Vancouver, BC V5Z 1N1, Canada
-*Email: hayleyl1@student.ubc.ca
-
-*Marnie Yimeng Wang, MPH
-*a School of Population and Public Health, University of British Columbia, 2206 East Mall, Vancouver, BC V6T 1Z3, Canada
-*d BC Centre for Disease Control, 655 W 12th Ave, Vancouver, BC V5Z 4R4, Canada
-*Email: marnie.wang@bccdc.ca
-
+- Corneille Killy Ntihabose, MD, MPH : School of Population and Public Health, University of British Columbia,Vancouver
+- Hayley Lawrence, MSC, LLM : School of Population and Public Health, University of British Columbia,Vancouver
+- Marnie Yimeng Wang, MPH: School of Population and Public Health, University of British Columbia,Vancouver
 
 **Overview**
 
