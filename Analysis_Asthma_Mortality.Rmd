@@ -725,7 +725,8 @@ nhanes_cleaned <- nhanes_cleaned |>
 ```{r}
 library(dplyr)
 
-# ---- Step 1: adults aged 18–79 ----
+
+# ---- Step 1: adults aged 20–79 ----
 step1 <- nhanes_cleaned |> filter(age >= 20, age <= 79)
 cat("Aged 20–79:", nrow(step1), "\n")                      
 
@@ -1302,43 +1303,105 @@ dev.off()
 ```{r}
 
 library(dplyr)
+library(survey)
 library(gtsummary)
 
-# Ensure death is a factor with readable labels
-d.analytic2 <-d.analytic %>%
+cohort <- nhanes_cleaned %>%
+  filter(age >= 20, age <= 79, !is.na(death), !is.na(followup), followup > 0,
+         !is.na(survey.weight), survey.weight > 0)
+
+
+library(dplyr)
+library(survey)
+library(gtsummary)
+
+# 1. Data: full sample, labelled, with a flag for the analytic cohort
+t1_full <- cohort %>%
+  filter(!is.na(survey.weight)) %>%
   mutate(
-    death = factor(death, levels = c(0, 1), labels = c("Alive", "Dead"))
+    in_cohort  = SEQN %in% cohort$SEQN,          # analytic cohort: 35,569
+    death      = factor(death, levels = c(0, 1), labels = c("Alive", "Died")),
+    sex        = factor(sex,   levels = c(1, 2), labels = c("Male", "Female")),
+    cycle_year = factor(cycle_year)
   )
 
-# Variables to include
-vars <- c(
-  "followup","sex","age","race","marital","smokes","diet",
-  "ever_asthma","active_asthma","emergency_asthma","cancer",
-  "vigorous.work","employed","cycle_year",
-  "education","PIR_cat","duration","BMI_cat", "cvd", "phq9","copd", "alcohol"
+# 2. Survey design on the full sample, then restrict to the cohort
+des_t1 <- svydesign(ids = ~psu, strata = ~strata, weights = ~survey.weight,
+                    nest = TRUE, data = t1_full)
+des_t1 <- subset(des_t1, in_cohort)
+
+# 3. Variables and labels
+vars <- c("followup", "age", "sex", "race", "marital", "education", "PIR_cat",
+          "employed", "smokes", "alcohol", "diet", "vigorous.work", "BMI_cat",
+          "duration", "ever_asthma", "active_asthma", "emergency_asthma",
+          "cancer", "cvd", "copd", "phq9", "cycle_year")
+
+labels <- list(
+  followup         ~ "Follow-up, months",
+  age              ~ "Age, years",
+  sex              ~ "Sex",
+  race             ~ "Race and ethnicity",
+  marital          ~ "Marital status",
+  education        ~ "Education",
+  PIR_cat          ~ "Income-to-poverty ratio",
+  employed         ~ "Employed",
+  smokes           ~ "Ever smoker",
+  alcohol          ~ "Alcohol use",
+  diet             ~ "Self-rated diet quality",
+  vigorous.work    ~ "Vigorous work-related activity",
+  BMI_cat          ~ "Body mass index",
+  duration         ~ "Sleep duration",
+  ever_asthma      ~ "Ever told had asthma",
+  active_asthma    ~ "Active asthma",
+  emergency_asthma ~ "ED or urgent care visit for asthma, past 12 months",
+  cancer           ~ "History of cancer",
+  cvd              ~ "Cardiovascular disease",
+  copd             ~ "COPD",
+  phq9             ~ "PHQ-9 score",
+  cycle_year       ~ "Survey cycle"
 )
 
-# Create Table 1
-tbl1 <- d.analytic2 %>%
-  dplyr::select(dplyr::all_of(vars), death) %>%
-  tbl_summary(
-    by = death,
-    statistic = list(
-      all_continuous() ~ "{mean} ({sd})",
-      all_categorical() ~ "{n} ({p}%)"
-    ),
-    missing = "ifany"
-  ) %>%
+# 4. Unweighted numbers of participants for the column headers
+n_tab   <- table(des_t1$variables$death)
+fmt_n   <- function(x) format(as.integer(x), big.mark = ",")
+
+# 5. Table 1: unweighted n (weighted %), weighted mean (SD)
+tbl1 <- tbl_svysummary(
+  des_t1,
+  by        = death,
+  include   = all_of(vars),
+  statistic = list(all_continuous()  ~ "{mean} ({sd})",
+                   all_categorical() ~ "{n_unweighted} ({p}%)"),
+  label     = labels,
+  missing   = "ifany",
+  missing_text = "Missing",
+  missing_stat = "{N_miss_unweighted}"
+) %>%
   add_overall() %>%
-  bold_labels()
+  bold_labels() %>%
+  modify_header(
+    label  ~ "**Characteristic**",
+    stat_0 ~ paste0("**Overall**  \nN = ", fmt_n(sum(n_tab))),
+    stat_1 ~ paste0("**Alive**  \nN = ",   fmt_n(n_tab["Alive"])),
+    stat_2 ~ paste0("**Died**  \nN = ",    fmt_n(n_tab["Died"]))
+  ) %>%
+  modify_footnote(all_stat_cols() ~ paste(
+    "Unweighted n (survey-weighted %) for categorical variables;",
+    "survey-weighted mean (SD) for continuous variables.",
+    "Missing values are unweighted counts; percentages exclude missing values.",
+    "Estimates account for the NHANES complex sampling design",
+    "(MEC examination weights, strata and primary sampling units)."))
 
 tbl1
 
-# Save directly to Word document
+# 6. Checks
+sum(n_tab)        # 35,569
+n_tab["Died"]     # 2,809
+
+# 7. Save to Word
 tbl1 %>%
   as_flex_table() %>%
-  flextable::save_as_docx(path = "table_one11.docx")
-
+  flextable::save_as_docx(path = "table_one.docx")
 
 ```
 
@@ -1625,14 +1688,19 @@ library(patchwork)   # install.packages("patchwork") if needed
 #    (only 131 asthma values were imputed, so curves are
 #     virtually identical across imputations)
 # ---------------------------------------------------------
-des1 <- design_analytic_main$designs[[1]]
-des1 <- subset(des1, survey.weight > 0 & followup > 0)
 
-dat1 <- des1$variables
+
+dat1 <- impdata_filtered |>
+  filter(.imp == 1, ineligible == 0,
+         !is.na(followup), followup > 0, survey.weight > 0)
+
+nrow(dat1)                  
+sum(dat1$death == 1)        
+
 dat1$psu_id <- interaction(dat1$strata, dat1$psu)
 
-grp_labels <- c("0" = "No active asthma", "1" = "Active asthma")
 
+grp_labels <- c("0" = "No active asthma", "1" = "Active asthma")
 # ---------------------------------------------------------
 # 2. Weighted KM with robust (PSU-clustered) 95% CIs
 # ---------------------------------------------------------
@@ -2727,7 +2795,10 @@ unadj.nocomorb <- with(design_no_comorb,
                        svycoxph(Surv(followup, death) ~ active_asthma))
 summary(pool(unadj.nocomorb), conf.int = TRUE, exponentiate = TRUE)
 
+```
 
+## Adjusted HRs (Excluding Co-morbidities)
+```{r}
 # 4. Adjusted model (same covariates as the primary analysis)
 adj.nocomorb <- with(design_no_comorb,
                      svycoxph(Surv(followup, death) ~ active_asthma + sex + age +
@@ -2737,7 +2808,11 @@ adj.nocomorb <- with(design_no_comorb,
 summary(pool(adj.nocomorb), conf.int = TRUE, exponentiate = TRUE) |>
   dplyr::filter(term == "active_asthma")
 
-# 5. Interaction model and additive interaction (optional)
+```
+
+## Interaction (Excluding Co-morbidities)
+```{r}
+# 5. Interaction model and additive interaction
 int.nocomorb <- with(design_no_comorb,
                      svycoxph(Surv(followup, death) ~ active_asthma * duration +
                                 sex + age + race + marital + smokes + diet + cancer +
@@ -2778,8 +2853,10 @@ int_active_nocomob <- with(
 # Pool and check again
 pooled_results <- pool(int_active_nocomob )
 summary(pooled_results, conf.int = TRUE, exponentiate = TRUE)
+```
 
-
+## Testing Additive interaction (Excluding Co-morbidities)
+```{r}
 ## Testing additive interaction
 
 # Defining contrasts to pass to `svycontrast`
@@ -2849,5 +2926,228 @@ exp(res[c("lnsi.s", "lnsi.l"), c("results", "(lower", "upper)")])   # S and its 
 
 res_main <- res
 
+```
+
+
+## strata-specific HRs (Excluding Co-morbidities)
+
+```{r}
+mod.excl1  <- with(
+  design_no_comorb,
+  svycoxph(
+    Surv(followup, death) ~ 
+      active_asthma * relevel(duration, ref = "Normal") +                
+      sex + age + race + 
+      marital + smokes + diet + cancer + employed +
+      cycle_year + education + PIR_cat + BMI_cat + vigorous.work + alcohol
+  )
+)
+
+
+mod.excl2  <- with(
+  design_no_comorb,
+  svycoxph(
+    Surv(followup, death) ~ 
+      active_asthma * relevel(duration, ref = "Short") +                
+      sex + age + race + 
+      marital + smokes + diet + cancer + employed +
+      cycle_year + education + PIR_cat + BMI_cat + vigorous.work + alcohol
+  )
+)
+mod.excl3  <- with(
+  design_no_comorb,
+  svycoxph(
+    Surv(followup, death) ~ 
+      active_asthma * relevel(duration, ref = "Long") +                
+      sex + age + race + 
+      marital + smokes + diet + cancer + employed +
+      cycle_year + education + PIR_cat + BMI_cat + vigorous.work + alcohol
+  )
+)
+# Pool the results from the list of model fits using Rubin's Rules.
+pooled_results.excl1 <- pool(mod.excl1)
+pooled_results.excl2 <- pool(mod.excl2)
+pooled_results.excl3 <- pool(mod.excl3)
+
+# Final results
+summary(pooled_results.excl1, conf.int = TRUE, exponentiate = TRUE)
+summary(pooled_results.excl2, conf.int = TRUE, exponentiate = TRUE)
+summary(pooled_results.excl3, conf.int = TRUE, exponentiate = TRUE)
+
+```
+
+
+# How many people with asthma, and how many deaths, remain after each exclusion.
+```{r}
+library(purrr)
+
+# One row per person, analytic cohort, all imputations
+cohort_imp <- impdata_filtered |>
+  filter(ineligible == 0, !is.na(followup), followup > 0, survey.weight > 0)
+
+scenarios <- list(
+  "Primary cohort"                     = quote(TRUE),
+  "Excluding COPD"                     = quote(copd == 0),
+  "Excluding cardiovascular disease"   = quote(cvd == 0),
+  "Excluding depression (PHQ-9 >= 10)" = quote(phq9 < 10),
+  "Excluding all three"                = quote(copd == 0 & cvd == 0 & phq9 < 10)
+)
+
+count_one <- function(d, cond) {
+  d |>
+    filter(!!cond) |>
+    summarise(
+      n_total        = n(),
+      deaths_total   = sum(death == 1),
+      n_asthma       = sum(active_asthma == 1),
+      deaths_asthma  = sum(death == 1 & active_asthma == 1),
+      pct_asthma_w   = 100 * weighted.mean(active_asthma == 1, survey.weight)
+    )
+}
+
+# Average across imputations (counts vary slightly because COPD, CVD and PHQ-9 were imputed)
+counts <- imap_dfr(scenarios, function(cond, label) {
+  cohort_imp |>
+    group_by(.imp) |>
+    group_modify(~ count_one(.x, cond)) |>
+    ungroup() |>
+    summarise(across(-.imp, mean)) |>
+    mutate(scenario = label, .before = 1)
+})
+
+primary <- counts |> filter(scenario == "Primary cohort")
+
+counts |>
+  mutate(
+    pct_asthma_retained = 100 * n_asthma / primary$n_asthma,
+    pct_asthma_deaths_retained = 100 * deaths_asthma / primary$deaths_asthma,
+    across(where(is.numeric), ~ round(.x, 1))
+  )
+```
+
+
+# Standardized-risk analysis
+
+```{r}
+library(survey); library(mitools); library(dplyr)
+
+allImp <- imputationList(split(impdata_filtered, impdata_filtered$.imp))
+des_u  <- svydesign(ids = ~psu, strata = ~strata, weights = ~survey.weight,
+                    nest = TRUE, data = allImp)
+des_u  <- subset(des_u, ineligible == 0 & followup > 0 & survey.weight > 0)
+des_u  <- update(des_u,
+                 duration  = relevel(duration, ref = "Normal"),
+                 exp_group = interaction(active_asthma, duration, drop = TRUE),
+                 died      = as.numeric(death == 1))
+
+summary(MIcombine(with(des_u, svyby(~ died, ~ exp_group, svymean, na.rm = TRUE))))
+
+library(survey); library(mitools); library(dplyr); library(flextable)
+
+mort_mi <- MIcombine(with(des_u, svyby(~ died, ~ exp_group, svymean, na.rm = TRUE)))
+mort_s  <- summary(mort_mi)
+
+mort_tab <- data.frame(
+  group    = rownames(mort_s),
+  estimate = mort_s$results,
+  lower    = mort_s$`(lower`,
+  upper    = mort_s$`upper)`
+) |>
+  mutate(
+    asthma = if_else(substr(group, 1, 1) == "1", "Active asthma", "No active asthma"),
+    sleep  = sub("^[01]\\.", "", group),
+    `Weighted cumulative mortality, % (95% CI)` =
+      sprintf("%.1f (%.1f–%.1f)", estimate * 100, lower * 100, upper * 100)
+  ) |>
+  select(`Active asthma` = asthma, `Sleep duration` = sleep,
+         `Weighted cumulative mortality, % (95% CI)`)
+
+ft <- flextable(mort_tab) |>
+  set_caption("Table S[X]. Weighted cumulative mortality by active asthma and sleep duration") |>
+  add_footer_lines(paste(
+    "Proportion of participants who died during follow-up, accounting for the NHANES",
+    "complex sampling design and pooled across imputed datasets using Rubin's rules.")) |>
+  autofit()
+
+ft
+save_as_docx(ft, path = "Table_S_mortality_by_group.docx")
+```
+
+## Additive interaction based on standardized risk analysis at 10 years
+
+```{r}
+library(survival)
+library(dplyr)
+library(purrr)
+
+t0 <- 120   # 10 years, in months
+
+cox_int <- Surv(followup, death) ~ active_asthma * duration + sex + age + race +
+  marital + smokes + diet + cancer + employed + cycle_year + education +
+  PIR_cat + BMI_cat + vigorous.work + alcohol
+
+# Standardized 10-year risks for the four combinations, in one dataset
+std_risks <- function(d) {
+  d <- d |> mutate(duration = relevel(duration, ref = "Normal"))
+  f <- cox_int; environment(f) <- environment()
+  fit <- coxph(f, data = d, weights = survey.weight)
+
+  H0 <- basehaz(fit, centered = FALSE)
+  H0_t <- max(H0$hazard[H0$time <= t0])          # baseline cumulative hazard at 10 years
+
+  risk_if <- function(asthma, sleep) {
+    nd <- d; nd$active_asthma <- asthma
+    nd$duration <- factor(sleep, levels = levels(d$duration))
+    lp <- predict(fit, newdata = nd, type = "lp", reference = "zero")
+    weighted.mean(1 - exp(-H0_t * exp(lp)), w = d$survey.weight)
+  }
+
+  R00 <- risk_if(0, "Normal")
+  out <- c()
+  for (s in c("Short", "Long")) {
+    R10 <- risk_if(1, "Normal"); R01 <- risk_if(0, s); R11 <- risk_if(1, s)
+    IC  <- R11 - R10 - R01 + R00
+    out[paste0("IC_", s)]   <- IC * 100              # excess deaths per 100
+    out[paste0("RERI_", s)] <- IC / R00
+  }
+  out
+}
+
+# Cohort data (one row per person)
+get_imp <- function(i) impdata_filtered |>
+  filter(.imp == i, ineligible == 0, followup > 0, survey.weight > 0)
+
+# Survey bootstrap: resample PSUs within strata
+boot_once <- function(d) {
+  d |>
+    group_by(strata) |>
+    group_modify(~ {
+      psus <- unique(.x$psu)
+      pick <- sample(psus, length(psus), replace = TRUE)
+      bind_rows(lapply(seq_along(pick), function(k)
+        .x |> filter(psu == pick[k]) |> mutate(psu = k)))
+    }) |>
+    ungroup()
+}
+
+set.seed(2026)
+imps <- 1:10      # a subset of imputations keeps run time manageable
+B    <- 100       # bootstrap replicates per imputation
+
+res <- map(imps, function(i) {
+  d <- get_imp(i)
+  est  <- std_risks(d)
+  boot <- replicate(B, std_risks(boot_once(d)))
+  list(est = est, var = apply(boot, 1, var))
+})
+
+# Rubin's rules
+Q    <- sapply(res, `[[`, "est")
+U    <- sapply(res, `[[`, "var")
+qbar <- rowMeans(Q)
+Tvar <- rowMeans(U) + (1 + 1 / length(imps)) * apply(Q, 1, var)
+data.frame(estimate = qbar,
+           lower    = qbar - 1.96 * sqrt(Tvar),
+           upper    = qbar + 1.96 * sqrt(Tvar)) |> round(2)
 ```
 
