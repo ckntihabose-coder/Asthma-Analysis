@@ -1,0 +1,216 @@
+---
+title: "Asthma, sleep and mortality in US adults"
+subtitle: "A plain-language summary of findings from NHANES 2005–2018"
+author: "Corneille [Surname] and co-authors"
+date: today
+date-format: "MMMM D, YYYY"
+format:
+  html:
+    theme: cosmo
+    toc: true
+    toc-location: left
+    toc-title: "On this page"
+    number-sections: false
+    embed-resources: true        # one self-contained HTML file, easy to share or host
+    code-fold: true
+    code-summary: "Show code"
+    fig-align: center
+    smooth-scroll: true
+execute:
+  echo: false
+  warning: false
+  message: false
+lang: en
+---
+
+```{r}
+#| label: setup
+library(dplyr)
+library(knitr)
+
+kt <- readRDS("kt_results.rds")   # created by kt_export_results.R
+
+# ---- formatting helpers ----
+fmt_n  <- function(x) format(round(x), big.mark = ",")
+fmt_hr <- function(hr, lo, hi, d = 2) sprintf(paste0("%.", d, "f (95%% CI %.", d, "f–%.", d, "f)"), hr, lo, hi)
+fmt_p  <- function(p) ifelse(p < 0.001, "< 0.001", sprintf("%.2f", p))
+
+hr_row <- function(model) {
+  r <- kt$main_hr[kt$main_hr$Model == model, ]
+  fmt_hr(r$HR, r$Conf_low, r$Conf_high)
+}
+hr_val <- function(model) kt$main_hr$HR[kt$main_hr$Model == model]
+
+add_row <- function(term, d = 2) {
+  r <- kt$additive[kt$additive$term == term, ]
+  sprintf(paste0("%.", d, "f (95%% CI %.", d, "f to %.", d, "f)"), r$est, r$lo, r$hi)
+}
+
+risk <- function(term) kt$risk10$est[kt$risk10$term == term]
+risk_ci <- function(term, d = 1) {
+  r <- kt$risk10[kt$risk10$term == term, ]
+  sprintf(paste0("%.", d, "f%% (95%% CI %.", d, "f–%.", d, "f)"), r$est, r$lo, r$hi)
+}
+
+ic_row <- function(term, d = 2) {
+  r <- kt$risk10[kt$risk10$term == term, ]
+  sprintf(paste0("%.", d, "f (95%% CI %.", d, "f to %.", d, "f)"), r$est, r$lo, r$hi)
+}
+
+pct_more <- function(hr) round((hr - 1) * 100)
+
+c_n      <- kt$cohort
+hr_adj   <- hr_val("Adjusted")
+hr_com   <- kt$hr_comorb
+hr_nocom <- kt$hr_nocomorb
+```
+
+::: {.callout-note appearance="simple"}
+## In brief
+
+- We followed **`r fmt_n(c_n$n)` US adults** aged 20–79 for up to 14 years; **`r fmt_n(c_n$deaths)`** died during follow-up.
+- Adults with **active asthma** had about a **`r pct_more(hr_adj)`% higher risk of death** than adults without asthma, after accounting for age, sex, income, smoking, diet, body weight and other factors.
+- This extra risk was **not seen among adults without COPD, heart disease or depression**, suggesting these coexisting conditions explain much of it.
+- People with asthma who slept **less than 7 hours or 9 hours or more** had the highest risk, but we found **no clear evidence that sleep changes the effect of asthma** itself.
+:::
+
+## Why we did this study
+
+Asthma affects about 1 in 12 adults in the United States. Poor sleep is common in people with asthma, because symptoms such as coughing and breathlessness often get worse at night. Both asthma and too little or too much sleep have been linked to a higher risk of death.
+
+We wanted to know two things:
+
+1. Do adults with active asthma die earlier than adults without asthma?
+2. Does sleep duration **change** that risk, so that asthma is more dangerous for people who sleep too little or too much?
+
+## How we did it
+
+We used data from the **National Health and Nutrition Examination Survey (NHANES)**, a nationally representative survey of the US population run by the Centers for Disease Control and Prevention. Participants answered questions about their health and were later linked to the National Death Index, which records deaths up to December 31, 2019.
+
+- **Active asthma:** participants who reported that a doctor had told them they had asthma, and that they still had it.
+- **Sleep duration:** usual hours of sleep per night, grouped as *short* (less than 7 hours), *normal* (7–8 hours) and *long* (9 hours or more).
+- **Statistical approach:** we compared death rates between groups while accounting for differences in age, sex, race and ethnicity, marital status, education, income, employment, smoking, alcohol, diet, body weight, cancer and survey year. The analysis accounted for the survey's design so that results represent US adults, and we used multiple imputation to handle missing answers.
+
+```{r}
+#| label: fig-flow
+#| fig-cap: "How participants were selected for the analysis."
+#| out-width: "80%"
+if (file.exists("figures/Figure1_flowchart.png")) include_graphics("figures/Figure1_flowchart.png")
+```
+
+## What we found
+
+### 1. Active asthma and risk of death
+
+Of the `r fmt_n(c_n$n)` adults, `r fmt_n(c_n$n_asthma)` had active asthma. Over follow-up, adults with active asthma were more likely to die:
+
+- **Before accounting for other factors:** hazard ratio `r hr_row("Crude")`.
+- **After accounting for other factors:** hazard ratio `r hr_row("Adjusted")`.
+
+::: {.callout-tip collapse="true"}
+## What is a hazard ratio?
+A hazard ratio compares how quickly deaths occur in two groups. A value of **1** means no difference. A value of **1.40** means deaths occurred about 40% faster in the group with asthma than in the group without asthma, at any point in time. The **95% confidence interval (CI)** shows the range of values compatible with the data: if it does not include 1, the difference is unlikely to be due to chance alone.
+:::
+
+```{r}
+#| label: fig-km
+#| fig-cap: "Proportion of participants still alive over follow-up, by active asthma status. Shaded areas show 95% confidence intervals; the table shows how many people remained in the study at each time point."
+#| out-width: "90%"
+if (file.exists("figures/Figure3_KM_asthma.png")) include_graphics("figures/Figure3_KM_asthma.png")
+```
+
+### 2. The role of other health conditions
+
+Many adults with asthma also have other conditions. When we additionally accounted for **COPD** (chronic obstructive pulmonary disease), **heart disease or stroke**, and **depressive symptoms**, the extra risk linked to asthma largely disappeared (hazard ratio `r fmt_hr(hr_com["hr"], hr_com["lo"], hr_com["hi"])`). Among adults who had **none** of these conditions, asthma was not linked to a higher risk of death (hazard ratio `r fmt_hr(hr_nocom["hr"], hr_nocom["lo"], hr_nocom["hi"])`).
+
+COPD appeared to matter most. This may reflect people who have both asthma and COPD (sometimes called *asthma–COPD overlap*), or COPD being reported as asthma, particularly in older adults.
+
+### 3. Does sleep change the risk?
+
+The table below shows the risk of dying within 10 years for each combination of asthma and sleep, after accounting for the other factors listed above.
+
+```{r}
+#| label: tbl-risk
+#| tbl-cap: "Estimated 10-year risk of death (%) by active asthma and sleep duration, adjusted for other factors."
+grid <- expand.grid(sleep = c("Normal", "Short", "Long"),
+                    asthma = c("NoAsthma", "Asthma"), stringsAsFactors = FALSE)
+grid$value <- mapply(function(a, s) risk_ci(paste0("risk_", a, "_", s)), grid$asthma, grid$sleep)
+
+tab <- data.frame(
+  `Sleep duration`      = c("Normal (7–8 h)", "Short (< 7 h)", "Long (≥ 9 h)"),
+  `No active asthma`    = grid$value[grid$asthma == "NoAsthma"],
+  `Active asthma`       = grid$value[grid$asthma == "Asthma"],
+  check.names = FALSE
+)
+kable(tab, align = "lcc")
+```
+
+Adults with active asthma who slept **less than 7 hours** or **9 hours or more** had the highest 10-year risk, about `r round(risk("risk_Asthma_Short"))`%, compared with `r round(risk("risk_NoAsthma_Normal"), 1)`% among adults without asthma who slept 7–8 hours.
+
+However, when we tested whether sleep **changes the effect of asthma**, rather than simply adding its own risk, the evidence was not statistically convincing:
+
+- **Short sleep:** relative excess risk due to interaction (RERI) `r add_row("reri.s")`; test of interaction p = `r fmt_p(kt$int_p["short"])`.
+- **Long sleep:** RERI `r add_row("reri.l")`; p = `r fmt_p(kt$int_p["long"])`.
+
+::: {.callout-tip collapse="true"}
+## What does "interaction" mean here?
+An interaction would mean that having both asthma and short (or long) sleep is **more harmful than expected** from adding up the risk of each on its own. The RERI measures this extra risk: a value of **0** means no interaction. Our estimates were above 0, but their confidence intervals included 0, so we cannot rule out that the extra risk is due to chance. A larger study in the UK found a small interaction between asthma and short sleep; our results point in the same direction but are less precise.
+:::
+
+```{r}
+#| label: fig-forest
+#| fig-cap: "Hazard ratios for active asthma, overall and within each sleep-duration group."
+#| out-width: "85%"
+if (file.exists("figures/Figure_forest_active_asthma.png")) include_graphics("figures/Figure_forest_active_asthma.png")
+```
+
+### 4. How robust are these findings?
+
+We repeated the analysis in several ways: using "ever had asthma" or emergency visits for asthma instead of active asthma, restricting to adults aged 20–65, using only participants with complete information, and excluding deaths in the first two years of follow-up. The results were similar, except that the asthma association weakened after accounting for COPD, heart disease and depression, as described above.
+
+## What this means
+
+- **For people with asthma:** asthma on its own, without COPD, heart disease or depression, was not linked to a shorter life in this study. Managing coexisting conditions, especially COPD, may be important for long-term health.
+- **For clinicians:** adults with asthma who also report short or long sleep, or who have COPD, heart disease or depression, form a higher-risk group that may benefit from closer attention.
+- **For researchers:** whether sleep truly modifies the risk linked to asthma remains uncertain. Larger studies with objective sleep measurement (for example, wearable devices) are needed.
+
+## Limitations
+
+- **Observational data:** we can describe associations, not prove cause and effect.
+- **Self-reported information:** asthma, sleep and other conditions were reported by participants, which can lead to misclassification. Sleep was measured once, with a single question.
+- **Missing information:** some factors could not be measured consistently across all survey years, including physical activity, asthma severity and sleep apnea.
+- **Limited precision:** with `r fmt_n(c_n$deaths)` deaths, the study had limited ability to detect small interactions.
+
+## About this study
+
+::: {.callout-note collapse="true"}
+## Technical details
+
+- **Data:** NHANES 2005–2018, linked to the National Death Index through December 31, 2019. Analytic cohort: `r fmt_n(c_n$n)` adults aged 20–79 years with an MEC examination (`r fmt_n(c_n$deaths)` deaths).
+- **Models:** survey-weighted Cox proportional hazards models accounting for sample weights, strata and primary sampling units; missing covariate data handled by multiple imputation by chained equations, pooled with Rubin's rules.
+- **Interaction:** multiplicative (product terms) and additive (RERI, AP, S from hazard ratios; delta-method CIs). Absolute-scale interaction from standardized 10-year risks with a rescaled (Rao–Wu) bootstrap: interaction contrast `r ic_row("IC_Short")` excess deaths per 100 for short sleep and `r ic_row("IC_Long")` for long sleep.
+- **Proportional hazards:** assessed with scaled Schoenfeld residuals pooled across imputations (active asthma p = `r fmt_p(kt$ph$p_pooled[kt$ph$term == "active_asthma"])`; sleep duration p = `r fmt_p(kt$ph$p_pooled[kt$ph$term == "duration"])`).
+:::
+
+```{r}
+#| label: tbl-rates
+#| tbl-cap: "Deaths and survey-weighted mortality rates per 1,000 person-years by active asthma and sleep duration."
+kt$rates |>
+  mutate(`Active asthma`  = if_else(active_asthma == 1, "Yes", "No"),
+         `Sleep duration` = factor(duration, levels = c("Normal", "Short", "Long")),
+         Participants     = fmt_n(n),
+         Deaths           = fmt_n(deaths),
+         `Rate per 1,000 person-years (95% CI)` = sprintf("%.1f (%.1f–%.1f)", rate, lower, upper)) |>
+  arrange(`Active asthma`, `Sleep duration`) |>
+  select(`Active asthma`, `Sleep duration`, Participants, Deaths,
+         `Rate per 1,000 person-years (95% CI)`) |>
+  kable(align = "llccc")
+```
+
+**Full article:** [Journal name, year, DOI — add when published]
+
+**Contact:** [corresponding author email or institutional page]
+
+**Data source:** National Center for Health Statistics. National Health and Nutrition Examination Survey and Linked Mortality Files. <https://www.cdc.gov/nchs/nhanes/>
+
+*Page generated on `r format(Sys.Date(), "%B %d, %Y")` from results saved on `r format(kt$created, "%B %d, %Y")`.*
