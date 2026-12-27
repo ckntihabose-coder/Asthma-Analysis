@@ -1,0 +1,2748 @@
+---
+title: "Role of Sleep duration in modifying Asthma -> all-cause mortality"
+author: "Corneille"
+date: "2025-12-18"
+output:
+  html_document:
+    toc: true
+    toc_depth: '3'
+    df_print: paged
+  word_document: default
+  pdf_document:
+    toc: true
+    toc_depth: 3
+    number_sections: true
+    latex_engine: xelatex
+always_allow_html: true
+---
+
+
+# Step 1: Data pulling and harmonization
+## a) Libraries to be used
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+
+library(here)
+library(readr)
+library(dplyr)
+library(purrr)
+library(forcats)
+library(labelled)
+library(tidyr)
+library(survey)
+library(srvyr)
+library(nhanesA)
+library(naniar)
+library(mice)
+library(VIM)
+library(DataExplorer)
+library(gtsummary)
+library(mitools)      
+library(knitr)
+library(kableExtra)
+library(ggpubr)   
+library(survival)
+library(survminer)
+library(car)
+library(Publish)
+library(MatchIt) 
+library(mice)
+library(dplyr)
+library(purrr)
+library(survival) 
+library(survey)  
+library(mitools)  
+library(ggplot2)
+library(DiagrammeR)
+library(glue)
+library(NHANES)  
+library(readr)   
+library(dplyr)
+library(purrr)
+library(forcats)
+```
+
+
+## b)  Data Pull
+
+```{r}
+
+# ---- Config: cycles ----
+cycle_years <- c(
+  D = 2005,
+  E = 2007,
+  F = 2009,
+  G = 2011,
+  H = 2013,
+  I = 2015,
+  J = 2017
+)
+
+# ---- Variable map ----
+nhanes_var_map <- list(
+  DEMO = list(
+    survey.weight = "WTMEC2YR",
+    psu           = "SDMVPSU",
+    strata        = "SDMVSTRA",
+    sex           = "RIAGENDR",
+    age           = "RIDAGEYR",
+    race          = "RIDRETH1",
+    adult_ed      = "DMDEDUC2",   
+    child_ed      = "DMDEDUC3",  
+    marital       = "DMDMARTL",
+    PIR           = "INDFMPIR"
+  ),
+
+  # Sleep: 2005–2014 (D–H): SLD010H; 2015–2018 (I–J): SLD012
+  SLQ = list(
+    duration_I_J = "SLD012",
+    duration_D_H = "SLD010H"
+  ),
+
+  BMX = list(
+    BMI = "BMXBMI"
+  ),
+
+  SMQ = list(
+    smokes = "SMQ020"             # ever smoked >= 100 cigarettes
+  ),
+
+  DBQ = list(
+    diet = "DBQ700"
+  ),
+
+  MCQ = list(
+    ever_asthma      = "MCQ010",
+    active_asthma    = "MCQ035",
+    asthma_attack    = "MCQ040",  # asthma attack in past year (needed for skip pattern)
+    emergency_asthma = "MCQ050",  # ED / urgent care visit for asthma, past year
+    cancer           = "MCQ220",
+    # Cardiovascular disease
+    cvd_b            = "MCQ160B", # Congestive heart failure
+    cvd_c            = "MCQ160C", # Coronary heart disease
+    cvd_d            = "MCQ160D", # Angina pectoris
+    cvd_e            = "MCQ160E", # Heart attack
+    cvd_f            = "MCQ160F", # Stroke
+    # COPD
+    copd_g           = "MCQ160G", # Ever emphysema
+    copd_k           = "MCQ160K", # Ever chronic bronchitis
+    copd_170k        = "MCQ170K", # Still have chronic bronchitis
+    copd_o           = "MCQ160O"  # Ever COPD (2013–2018 only)
+  ),
+
+  # Depression (PHQ-9 items)
+  DPQ = list(
+    DPQ010 = "DPQ010",
+    DPQ020 = "DPQ020",
+    DPQ030 = "DPQ030", # sleep item
+    DPQ040 = "DPQ040",
+    DPQ050 = "DPQ050",
+    DPQ060 = "DPQ060",
+    DPQ070 = "DPQ070",
+    DPQ080 = "DPQ080",
+    DPQ090 = "DPQ090"
+  ),
+
+  # Household smoking
+  SMQFAM = list(
+    tobacco_1 = "SMD410",
+    tobacco_2 = "SMD460"
+  ),
+
+  # Employment
+  OCQ = list(
+    ocd150 = "OCD150"
+  ),
+
+  # Alcohol use
+  #   2005–2016 (D–I): ALQ101, ALQ110, ALQ120Q, ALQ120U, ALQ130
+  #   2017–2018 (J):   ALQ111, ALQ121, ALQ130
+  ALQ = list(
+    alq101  = "ALQ101",   # >= 12 drinks in any one year (D–I)
+    alq110  = "ALQ110",   # >= 12 drinks in lifetime (D–I)
+    alq120q = "ALQ120Q",  # how often drank, past 12 months: quantity (D–I)
+    alq120u = "ALQ120U",  # unit: 1 week, 2 month, 3 year (D–I)
+    alq111  = "ALQ111",   # ever had a drink of alcohol (J)
+    alq121  = "ALQ121",   # how often drank, past 12 months: categories (J)
+    alq130  = "ALQ130"    # average drinks per drinking day, past 12 months (all)
+  )
+)
+
+# Columns that must exist in every cycle (NA where a cycle lacks them)
+always_cols <- c(
+  "tobacco_1", "tobacco_2", "duration_I_J", "duration_D_H", "ocd150",
+  "asthma_attack", "copd_o",
+  "alq101", "alq110", "alq120q", "alq120u", "alq111", "alq121", "alq130"
+)
+
+# ---- Helper: fetch one NHANES file and select mapped variables ----
+get_nhanes_data <- function(file_prefix, suffix, var_map) {
+  file_name <- paste0(file_prefix, "_", suffix)
+
+  dat <- tryCatch(
+    nhanes(file_name, translated = FALSE),
+    error = function(e) {
+      message("  Could not download ", file_name, ": ", conditionMessage(e))
+      NULL
+    }
+  )
+  if (is.null(dat)) return(NULL)
+
+  dat <- dat |> rename_with(toupper)
+
+  select_list <- setNames(c("SEQN", unlist(var_map)), c("SEQN", names(var_map)))
+  select_list <- select_list[select_list %in% names(dat)]
+  if (length(select_list) <= 1L) return(NULL)
+
+  dat |> select(!!!select_list)
+}
+
+# ---- Per-cycle builder ----
+get_cycle <- function(suffix) {
+  year <- cycle_years[[suffix]]
+  message(sprintf("\n--- Processing cycle %s (%d-%d) ---", suffix, year, year + 1))
+
+  mort_file <- paste0(
+    "https://ftp.cdc.gov/pub/Health_Statistics/NCHS/datalinkage/linked_mortality/",
+    "NHANES_", year, "_", year + 1, "_MORT_2019_PUBLIC.dat"
+  )
+
+  mortality <- tryCatch(
+    read_fwf(
+      file = mort_file,
+      col_types = "iiii",                 # one type per column
+      fwf_cols(
+        SEQN     = c(1, 6),
+        eligstat = c(15, 15),             # 1 = eligible for mortality linkage
+        death    = c(16, 16),
+        followup = c(43, 45)              # person-months from interview
+      ),
+      na = c("", ".")
+    ),
+    error = function(e) {
+      message("  Could not read mortality file: ", conditionMessage(e))
+      NULL
+    }
+  )
+  if (is.null(mortality)) return(NULL)
+
+  demo <- get_nhanes_data("DEMO", suffix, nhanes_var_map$DEMO)
+  if (is.null(demo)) return(NULL)
+
+  files <- list(
+    get_nhanes_data("SLQ",    suffix, nhanes_var_map$SLQ),
+    get_nhanes_data("BMX",    suffix, nhanes_var_map$BMX),
+    get_nhanes_data("SMQ",    suffix, nhanes_var_map$SMQ),
+    get_nhanes_data("DBQ",    suffix, nhanes_var_map$DBQ),
+    get_nhanes_data("MCQ",    suffix, nhanes_var_map$MCQ),
+    get_nhanes_data("DPQ",    suffix, nhanes_var_map$DPQ),
+    get_nhanes_data("SMQFAM", suffix, nhanes_var_map$SMQFAM),
+    get_nhanes_data("OCQ",    suffix, nhanes_var_map$OCQ),
+    get_nhanes_data("ALQ",    suffix, nhanes_var_map$ALQ)
+  )
+
+  result <- mortality |> left_join(demo, by = "SEQN")
+  for (df in files) {
+    if (!is.null(df)) result <- left_join(result, df, by = "SEQN")
+  }
+
+  for (nm in always_cols) {
+    if (!nm %in% names(result)) result[[nm]] <- NA_real_
+  }
+
+  result |>
+    mutate(
+      duration   = coalesce(duration_I_J, duration_D_H),
+      employed   = case_when(ocd150 %in% c(1, 2) ~ 1,
+                             ocd150 %in% c(3, 4) ~ 0,
+                             TRUE ~ NA_real_),
+      cycle_year = year
+    ) |>
+    select(-any_of(c("duration_I_J", "duration_D_H", "ocd150"))) |>
+    distinct()
+}
+
+# ---- Build nhanes.final ----
+nhanes_list  <- map(names(cycle_years), get_cycle)
+nhanes.final <- nhanes_list |> keep(~ !is.null(.x)) |> bind_rows()
+
+print(table(nhanes.final$cycle_year))          # all 7 cycles should appear
+saveRDS(nhanes.final, "nhanes.final.rds")
+# Next time: nhanes.final <- readRDS("nhanes.final.rds")
+
+# ---- Data harmonization ----
+n_cycles  <- nhanes.final$cycle_year |> unique() |> length()
+yn        <- function(x) case_match(as.numeric(x), 1 ~ 1, 2 ~ 0, .default = NA_real_)
+dpq_items <- sprintf("DPQ%03d", seq(10, 90, 10))
+cvd_items <- c("cvd_b", "cvd_c", "cvd_d", "cvd_e", "cvd_f")
+
+nhanes_cleaned <- nhanes.final |>
+  mutate(
+    # 0) Combined-cycle MEC weight
+    survey.weight = survey.weight / n_cycles,
+
+    # 1) Race/ethnicity (RIDRETH1)
+    race = case_match(as.numeric(race),
+                      c(1, 2) ~ "Hispanic",
+                      3 ~ "Non-Hispanic White",
+                      4 ~ "Non-Hispanic Black",
+                      5 ~ "Other",
+                      .default = NA_character_),
+    race = factor(race, levels = c("Hispanic", "Non-Hispanic White",
+                                   "Non-Hispanic Black", "Other")),
+
+    # 2) Household tobacco exposure
+    tobacco_1_rec = case_match(as.numeric(tobacco_1), 1 ~ "Yes", 2 ~ "No",
+                               .default = NA_character_),
+    tobacco_2_rec = case_match(as.numeric(tobacco_2), 0 ~ "No", c(1, 2, 3) ~ "Yes",
+                               .default = NA_character_),
+    tobacco_home  = factor(coalesce(tobacco_1_rec, tobacco_2_rec), levels = c("Yes", "No")),
+
+    # 4) Education: DMDEDUC2 (adults) and DMDEDUC3 (youth) use different codes
+    edu_adult = case_match(as.numeric(adult_ed),
+                           1 ~ "Less than 9th grade",
+                           2 ~ "Some high school",
+                           3 ~ "High school graduate",
+                           4 ~ "Some post-secondary",
+                           5 ~ "College graduate or above",
+                           .default = NA_character_),
+    edu_child = case_when(
+      as.numeric(child_ed) %in% c(0:8, 55, 66) ~ "Less than 9th grade",
+      as.numeric(child_ed) %in% 9:12           ~ "Some high school",
+      as.numeric(child_ed) %in% 13:14          ~ "High school graduate",
+      as.numeric(child_ed) == 15               ~ "Some post-secondary",
+      TRUE ~ NA_character_
+    ),
+    education = factor(coalesce(edu_adult, edu_child),
+                       levels = c("Less than 9th grade", "Some high school",
+                                  "High school graduate", "Some post-secondary",
+                                  "College graduate or above")),
+
+    # 5) Marital status
+    marital = case_match(as.numeric(marital),
+                         c(1, 6)       ~ "Married/Living with partner",
+                         c(2, 3, 4, 5) ~ "Single",
+                         .default = NA_character_),
+    marital = factor(marital, levels = c("Single", "Married/Living with partner")),
+
+    # 6) Poverty-income ratio
+    PIR_cat = cut(as.numeric(PIR), breaks = c(-Inf, 1, 4, Inf),
+                  labels = c("Low", "Middle", "High"), right = FALSE),
+
+    # 7) Sleep duration: Short < 7 h, Normal 7 to < 9 h, Long >= 9 h
+    duration_clean = as.numeric(duration),
+    duration_clean = ifelse(duration_clean %in% c(77, 99) |
+                              duration_clean < 0 | duration_clean > 24,
+                            NA, duration_clean),
+    duration = cut(duration_clean, breaks = c(-Inf, 7, 9, Inf),
+                   labels = c("Short", "Normal", "Long"), right = FALSE),
+    duration = relevel(duration, ref = "Normal"),
+
+    # 8) BMI categories
+    BMI_cat = cut(as.numeric(BMI), breaks = c(-Inf, 25, 30, Inf),
+                  labels = c("Underweight & Normal weight", "Overweight", "Obese"),
+                  right = FALSE),
+
+    # 9) Smoking (ever smoker)
+    smokes = yn(smokes),
+
+    # 10) Diet quality (DBQ700: 1 = Excellent ... 5 = Poor)
+    diet = case_match(as.numeric(diet),
+                      1 ~ "Excellent", 2 ~ "Very good", 3 ~ "Good", 4 ~ "Fair", 5 ~ "Poor",
+                      .default = NA_character_),
+    diet = factor(diet, levels = c("Excellent", "Very good", "Good", "Fair", "Poor")),
+
+    # 11) Asthma and cancer
+    cancer           = yn(cancer),
+    ever_asthma      = yn(ever_asthma),
+    active_asthma    = yn(active_asthma),
+    asthma_attack    = yn(asthma_attack),
+    emergency_asthma = yn(emergency_asthma),
+
+    # 12) 
+    active_asthma = case_when(is.na(active_asthma) & ever_asthma %in% 0 ~ 0,
+                              TRUE ~ active_asthma),
+    asthma_attack = case_when(is.na(asthma_attack) &
+                                (ever_asthma %in% 0 | active_asthma %in% 0) ~ 0,
+                              TRUE ~ asthma_attack),
+    emergency_asthma = case_when(
+      is.na(emergency_asthma) & ever_asthma %in% 0   ~ 0,
+      is.na(emergency_asthma) & active_asthma %in% 0 ~ 0,
+      is.na(emergency_asthma) & asthma_attack %in% 0 ~ 0,
+      TRUE ~ emergency_asthma
+    ),
+
+    # 13) Cardiovascular disease (any of CHF, CHD, angina, MI, stroke)
+    across(all_of(cvd_items), yn),
+    cvd = case_when(
+      if_any(all_of(cvd_items), ~ .x %in% 1) ~ 1,
+      if_all(all_of(cvd_items), ~ .x %in% 0) ~ 0,
+      TRUE ~ NA_real_
+    ),
+
+    # 14) COPD
+    across(c(copd_g, copd_k, copd_170k, copd_o), yn),
+    copd_170k = case_when(copd_k %in% 0 ~ 0, TRUE ~ copd_170k),   # 170K skipped if 160K = No
+    # Main: emphysema, current chronic bronchitis, or COPD (2013–2018)
+    copd = case_when(
+      copd_g %in% 1 | copd_170k %in% 1 | copd_o %in% 1 ~ 1,
+      copd_g %in% 0 & copd_170k %in% 0 &
+        (copd_o %in% 0 | cycle_year < 2013) ~ 0,
+      TRUE ~ NA_real_
+    ),
+  
+
+    # 15) PHQ-9 depressive symptoms
+    across(all_of(dpq_items), ~ ifelse(as.numeric(.x) %in% 0:3, as.numeric(.x), NA_real_)),
+    phq9        = rowSums(across(all_of(dpq_items))),     # NA if any item missing
+    depress     = case_when(phq9 >= 10 ~ 1, phq9 < 10 ~ 0, TRUE ~ NA_real_),
+    phq_nosleep = phq9 - DPQ030,
+
+    # 16) Alcohol use (never / former / current moderate / current heavy)
+    across(c(alq101, alq110, alq111),
+           ~ if_else(as.numeric(.x) %in% c(7, 9), NA_real_, as.numeric(.x))),
+    across(c(alq120q, alq130),
+           ~ if_else(as.numeric(.x) %in% c(777, 999), NA_real_, as.numeric(.x))),
+    alq120u = if_else(as.numeric(alq120u) %in% c(7, 9), NA_real_, as.numeric(alq120u)),
+    alq121  = if_else(as.numeric(alq121) %in% c(77, 99), NA_real_, as.numeric(alq121)),
+
+    alc_days_year = case_when(
+      # 2005–2016: quantity x unit
+      alq120q == 0 ~ 0,
+      alq120u == 1 ~ alq120q * 52,
+      alq120u == 2 ~ alq120q * 12,
+      alq120u == 3 ~ alq120q,
+      # 2017–2018: frequency categories (midpoints)
+      alq121 == 0  ~ 0,      # never in the last year
+      alq121 == 1  ~ 365,    # every day
+      alq121 == 2  ~ 286,    # nearly every day
+      alq121 == 3  ~ 182,    # 3–4 times a week
+      alq121 == 4  ~ 104,    # 2 times a week
+      alq121 == 5  ~ 52,     # once a week
+      alq121 == 6  ~ 30,     # 2–3 times a month
+      alq121 == 7  ~ 12,     # once a month
+      alq121 == 8  ~ 9,      # 7–11 times in the last year
+      alq121 == 9  ~ 4.5,    # 3–6 times in the last year
+      alq121 == 10 ~ 1.5,    # 1–2 times in the last year
+      TRUE         ~ NA_real_
+    ),
+    alc_drinks_week = alc_days_year * alq130 / 52,
+    alc_heavy_limit = if_else(as.numeric(sex) == 2, 7, 14),   # > 7 (women) / > 14 (men) drinks/week
+
+        # Never and former combined ("Non-current"): the definition of never drinking
+    # changed in 2017–2018 (never had a drink vs < 12 drinks in lifetime)
+    alcohol = case_when(
+      alq110 == 2 | alq111 == 2 | alc_days_year == 0 ~ "Non-current",
+      alc_drinks_week >  alc_heavy_limit             ~ "Current heavy",
+      alc_drinks_week <= alc_heavy_limit             ~ "Current moderate",
+      TRUE                                           ~ NA_character_
+    ),
+    alcohol = factor(alcohol, levels = c("Non-current", "Current moderate", "Current heavy"))
+  ) |>
+  select(-any_of(c("child_ed", "adult_ed", "edu_adult", "edu_child", "PIR", "BMI",
+                   "duration_clean", "tobacco_1_rec", "tobacco_2_rec", "alc_heavy_limit")))
+
+saveRDS(nhanes_cleaned, "nhanes_cleaned.rds")
+
+# ---- Checks ----
+table(cycle = nhanes_cleaned$cycle_year, alcohol = nhanes_cleaned$alcohol, useNA = "ifany")
+table(cycle = nhanes_cleaned$cycle_year, copd_o_asked = !is.na(nhanes_cleaned$copd_o))
+table(active = nhanes_cleaned$active_asthma, ED = nhanes_cleaned$emergency_asthma, useNA = "ifany")
+with(subset(nhanes_cleaned, active_asthma %in% 1),       
+     table(cycle = cycle_year, ED_missing = is.na(emergency_asthma)))
+table(diet = nhanes_cleaned$diet, useNA = "ifany")
+table(nhanes_cleaned$eligstat, useNA = "ifany")         
+```
+
+## c)Keep the variables needed in regression models
+```{r}
+
+nhanes_cleaned <- nhanes_cleaned |>
+  dplyr::select(
+    SEQN,
+    death,
+    followup,
+    survey.weight,
+    psu,
+    strata,
+    sex,
+    age,
+    race,
+    marital,
+    smokes,
+    diet,
+    ever_asthma,
+    active_asthma,
+    emergency_asthma,
+    cancer,
+    employed,
+    cycle_year,
+    education,
+    PIR_cat,
+    duration,
+    BMI_cat,
+     copd,
+    phq9,
+    cvd,
+    alcohol
+  )
+
+
+```
+
+
+
+
+# Step 2:Constructing data analytic and building flow chart
+
+
+```{r}
+library(dplyr)
+
+
+# ---- Step 1: adults aged 20–79 ----
+step1 <- nhanes_cleaned |> filter(age >= 20, age <= 79)
+cat("Aged 20–79:", nrow(step1), "\n")                      
+
+# ---- Step 2: flagging each exclusion (sequential, so each person is counted once) ----
+has_elig <- "eligstat" %in% names(step1)
+
+flow <- step1 |>
+  mutate(
+    excl_mort = is.na(death) | is.na(followup) |
+                (if (has_elig) (is.na(eligstat) | eligstat != 1) else FALSE),
+    excl_fu0  = !excl_mort & followup <= 0,
+    excl_mec  = !excl_mort & !excl_fu0 &
+                (is.na(survey.weight) | survey.weight <= 0),
+    in_cohort = !excl_mort & !excl_fu0 & !excl_mec
+  )
+
+counts <- flow |>
+  summarise(
+    a_mortality_ineligible = sum(excl_mort),
+    b_followup_zero        = sum(excl_fu0),
+    c_no_MEC_exam          = sum(excl_mec),
+    total_excluded         = sum(!in_cohort),
+    primary_cohort         = sum(in_cohort),
+    deaths_in_cohort       = sum(death[in_cohort] == 1, na.rm = TRUE)
+  )
+print(t(counts))
+
+cohort <- flow |> filter(in_cohort)
+
+# ---- Step 3: active asthma in the primary cohort (observed; NA = imputed) ----
+table(active_asthma = cohort$active_asthma, useNA = "ifany")
+
+# ---- Step 4: complete-case subset (sensitivity analysis) ----
+model_vars <- c("active_asthma","duration","sex","age","race","marital","smokes","diet",
+                "cancer","employed","cycle_year","education","PIR_cat","BMI_cat",
+                "alcohol")         
+
+cc <- cohort[complete.cases(cohort[, model_vars]), ]
+cat("\nComplete-case subset:", nrow(cc),
+    "| missing >=1 covariate:", nrow(cohort) - nrow(cc),
+    "| deaths:", sum(cc$death == 1), "\n")
+table(cc_active_asthma = cc$active_asthma)
+
+# ---- Step 5: reconciling with d.analytic 
+if (exists("d.analytic")) {
+  extra   <- anti_join(step1, d.analytic, by = "SEQN")   # in step1, not d.analytic
+  missing <- anti_join(d.analytic, step1, by = "SEQN")   # in d.analytic, not step1
+  cat("In step1 but not d.analytic:", nrow(extra),
+      "| matches mortality exclusion:",
+      all(extra$SEQN %in% flow$SEQN[flow$excl_mort]), "\n")
+  cat("In d.analytic but not step1:", nrow(missing), "\n")
+} else {
+  cat("d.analytic not loaded; arithmetic check: 36,973 - 115 =",
+      nrow(step1) - counts$a_mortality_ineligible, "(d.analytic had 36,858)\n")
+}
+```
+
+
+## a)Focus on eligible participants (20-79): Building an analytic dataset
+```{r}
+d.analytic <- nhanes_cleaned |>
+  filter(age >= 20 & age <= 79, !is.na(followup))    
+
+```
+
+
+
+
+## b)Number of imputed data sets
+
+```{r}
+model_vars <- c("active_asthma", "duration", "sex", "age", "race", "marital",
+                "smokes", "diet", "cancer", "employed", "cycle_year",
+                "education", "PIR_cat", "BMI_cat", "alcohol")
+
+varset <- model_vars   # the variables in imputation/analysis model
+
+nrow.d.withmiss <- nrow(cohort)                              
+nrow.d.nomiss   <- cohort[, varset] |> na.omit() |> nrow()  
+
+p.missing <- 1 - (nrow.d.nomiss / nrow.d.withmiss)
+p.missing                                                    # about 0.22
+
+m.datasets <- ceiling(p.missing * 100)
+m.datasets   
+
+```
+
+
+
+## c)Derivation of analytic cohort (Flow chart)
+
+```{r}
+
+library(DiagrammeR)
+
+fig1 <- grViz('
+digraph flow {
+  graph [layout=dot, rankdir=TB, splines=polyline, nodesep=0.6, ranksep=0.35]
+  node  [shape=box, style=rounded, fontname=Helvetica, fontsize=12,
+         margin="0.15,0.08", width=3.4]
+  edge  [arrowhead=normal, penwidth=1.2]
+
+  # Main boxes
+  start [label="NHANES cycles 2005–2018\\nN = 70,190"]
+  step2 [label="Adults aged 20–79 years\\nN = 36,973"]
+  step3 [label="Primary analytic cohort\\nN = 35,569",
+         style="rounded,bold", penwidth=2]
+  step4 [label="Complete-case subset\\n(sensitivity analysis only)\\nN = 29,034",
+         style="rounded,dashed"]
+
+  # Invisible midpoints on the vertical arrows
+  j12 [shape=point, width=0.01, label="", color=transparent]
+  j23 [shape=point, width=0.01, label="", color=transparent]
+  j34 [shape=point, width=0.01, label="", color=transparent]
+
+  # Lateral (exclusion) boxes
+  excl_age [label="Excluded: age <20 or ≥80 years\\nn = 33,217",
+            style="rounded,dashed", width=2.9]
+  excl_oe  [label="Excluded (n = 1,404):\\l• Ineligible for mortality linkage (n = 115)\\l• Follow-up time = 0 (n = 3)\\l• No MEC examination, weight = 0 (n = 1,286)\\l",
+            style="rounded,dashed", width=2.9]
+  excl_cov [label="Missing ≥1 covariate\\nn = 6,535",
+            style="rounded,dashed", width=2.9]
+
+  # Main spine (dashed below the primary cohort = sensitivity branch)
+  start -> j12   [weight=8, arrowhead=none]
+  j12   -> step2 [weight=8]
+  step2 -> j23   [weight=8, arrowhead=none]
+  j23   -> step3 [weight=8]
+  step3 -> j34   [weight=8, arrowhead=none, style=dashed]
+  j34   -> step4 [weight=8, style=dashed]
+
+  # Keep lateral boxes level with their midpoints
+  {rank=same; j12; excl_age}
+  {rank=same; j23; excl_oe}
+  {rank=same; j34; excl_cov}
+
+  # Dashed connectors
+  j12 -> excl_age [style=dashed, arrowhead=none, constraint=false]
+  j23 -> excl_oe  [style=dashed, arrowhead=none, constraint=false]
+  j34 -> excl_cov [style=dashed, arrowhead=none, constraint=false]
+}
+')
+
+fig1
+
+# Save for submission (install.packages(c("DiagrammeRsvg", "rsvg")) once if needed)
+svg <- DiagrammeRsvg::export_svg(fig1)
+rsvg::rsvg_pdf(charToRaw(svg), "Figure1_flowchart.pdf")
+rsvg::rsvg_png(charToRaw(svg), "Figure1_flowchart.png", width = 3000)
+
+
+```
+
+
+
+
+# Step 3:Multiple Imputation (MICE)
+
+## a) Plotting missingness
+```{r}
+plot_missing(d.analytic)
+```
+
+## b)Deciding whether to implement MID
+```{r}
+# Generating the MID flag
+ # NOTE: The analysis for this project involves two distinct exposures and one
+# effect measure modifier. Accordingly, several MID flags are generated
+ # to accommodate the different analyses.
+
+ d.analytic <-
+ d.analytic |>
+
+ ## The MID flags, without considering the effect modifier
+ ## NOTE: `death` is included here, but all observations for `death` are valid.
+mutate(mid.keep.aasthma = complete.cases(death, active_asthma)) |>
+mutate(mid.keep.easthma = complete.cases(death, ever_asthma)) |>
+
+## The MID flags, considering the effect modifier
+## NOTE: `death` is included here, but all observations for `death` are valid.
+mutate(mid.keep.aasthma.i = complete.cases(death, active_asthma, duration)) |>
+mutate(mid.keep.easthma.i = complete.cases(death, ever_asthma, duration))
+```
+
+
+## c)Imputed variables
+
+```{r}
+# The following variables contain missing values, ordered alphabetically
+ vars.with.missing <-
+ c('active_asthma', 'BMI_cat', 'cancer', 'diet', 'duration', 'education',
+ 'emergency_asthma', 'employed', 'ever_asthma', 'marital', 'PIR_cat',
+ 'smokes', 'copd', 'phq9', 'cvd','alcohol')
+```
+
+
+
+## d) Multiple imputation with MICE 
+
+
+```{r}
+
+ #First, we generate the nelsonaalen estimator, which synthesizes time-to-event 
+# information based on followup time and event status.
+ d.analytic$nelsonaalen <- nelsonaalen(d.analytic, followup, death)
+
+ # Next, select the variables to be used as imputation predictors
+ imp.predictors <-
+ c(varset, # Predictors used in multivariable modeling
+'nelsonaalen', 'death', # Outcome data
+'survey.weight', 'psu', 'strata', # Survey design features (as auxiliaries)
+'race') # Other auxiliary variables
+
+```
+
+
+## e) Configuring the Predictor Matrix and imputation methods
+
+```{r}
+library(mice)
+
+# --- 0. Interaction terms 
+d.analytic <- d.analytic |>
+  mutate(sleep_short  = as.numeric(duration == "Short"),
+         sleep_long   = as.numeric(duration == "Long"),
+         asthma_short = active_asthma * sleep_short,
+         asthma_long  = active_asthma * sleep_long)
+
+passive_vars <- c("sleep_short", "sleep_long", "asthma_short", "asthma_long")
+
+# --- 1. Imputation methods ---
+MAX_ITERATIONS <- 10
+
+meth <- make.method(d.analytic)
+meth[]                  <- ""                       
+meth[vars.with.missing] <- "pmm"
+meth["sleep_short"]  <- "~I(as.numeric(duration == 'Short'))"
+meth["sleep_long"]   <- "~I(as.numeric(duration == 'Long'))"
+meth["asthma_short"] <- "~I(active_asthma * sleep_short)"
+meth["asthma_long"]  <- "~I(active_asthma * sleep_long)"
+
+# --- 2. Predictor matrix ---
+imp.matrix <- make.predictorMatrix(d.analytic)
+imp.matrix[,] <- 0
+imp.matrix[vars.with.missing, imp.predictors] <- 1
+
+# Interaction terms help impute the OTHER variables...
+imp.matrix[vars.with.missing, c("asthma_short", "asthma_long")] <- 1
+
+# ...but never the variables they are built from (avoids circularity)
+vars.asthma <- c("ever_asthma", "active_asthma", "emergency_asthma")
+imp.matrix[c(vars.asthma, "duration"), passive_vars] <- 0
+
+# Asthma variables do not predict each other; nothing predicts itself
+imp.matrix[vars.asthma, vars.asthma] <- 0
+imp.matrix[passive_vars, ] <- 0                     
+diag(imp.matrix) <- 0
+
+# --- 3. MICE ---
+imputed_data <- mice(
+  data            = d.analytic,
+  m               = m.datasets,
+  maxit           = MAX_ITERATIONS,
+  method          = meth,
+  predictorMatrix = imp.matrix,
+  seed            = 123,
+  printFlag       = FALSE
+)
+
+print("--- MICE Imputation Complete ---")
+
+# --- 4. Stacking imputed eligible data ---
+impdata_eligible <- mice::complete(imputed_data, "long", include = FALSE)
+impdata_eligible$ineligible <- 0
+
+# Checking: interaction terms match the imputed asthma and sleep values
+with(impdata_eligible[impdata_eligible$.imp == 1, ],
+     all(asthma_short == active_asthma * (duration == "Short")))   # should be TRUE
+
+```
+
+
+
+## f) Assess Imputation Quality
+
+```{r}
+# Checking the trace plots for all imputed variables
+plot(imputed_data)
+
+```
+
+
+## g)Other steps after imputation
+```{r}
+library(dplyr)
+library(purrr)
+library(survey)
+library(mitools)
+
+# --- 5. Isolation and replicating of ineligible data ---
+eligible_ids <- d.analytic$SEQN
+
+dat_ineligible <- nhanes_cleaned %>%
+  filter(!SEQN %in% eligible_ids) %>%
+  mutate(ineligible = 1)
+
+dat_ineligible_stacked <- map_dfr(1:m.datasets, ~ dat_ineligible %>% mutate(.imp = .x))
+
+# --- 6. Harmonizing and combining eligible (imputed) + ineligible data ---
+common_vars <- intersect(names(impdata_eligible), names(dat_ineligible_stacked))
+
+impdata_full_analysis <- bind_rows(
+  impdata_eligible       %>% select(all_of(common_vars)),
+  dat_ineligible_stacked %>% select(all_of(common_vars))
+) %>%
+  arrange(.imp, SEQN)
+
+# --- 7. Dropping zero/missing follow-up among ELIGIBLE only (keep all ineligible) ---
+impdata_filtered <- impdata_full_analysis %>%
+  filter(ineligible == 1 | (ineligible == 0 & !is.na(followup) & followup > 0))
+
+# --- 8. Survey design on the FULL stacked sample (one row per person) ---
+allImputations_main <- imputationList(split(impdata_filtered, impdata_filtered$.imp))
+
+design_full_main <- svydesign(
+  ids     = ~psu,
+  strata  = ~strata,
+  weights = ~survey.weight,
+  nest    = TRUE,
+  data    = allImputations_main
+)
+
+# --- 9. Analytic cohort: eligible, MEC-examined (weight > 0) ---
+design_analytic_main <- subset(design_full_main, ineligible == 0 & survey.weight > 0)
+
+print("--- Successfully created 'design_analytic_main' (unsplit) ---")
+
+# --- Checks ---
+d1 <- design_analytic_main$designs[[1]]$variables
+d1a <- subset(d1, ineligible == 0 & survey.weight > 0)
+c(n = nrow(d1a), deaths = sum(d1a$death == 1))      
+"tstart" %in% names(d1)                             
+anyDuplicated(d1$SEQN) == 0                          
+```
+
+
+
+# Step 4:Checking Proportional hazards assumption 
+
+## a)check the Proportional Hazards (PH) assumption
+```{r}
+library(survival)
+library(dplyr)
+library(purrr)
+
+# Reported model: interaction model (Normal sleep = reference), including alcohol
+cox_formula <- Surv(followup, death) ~ active_asthma * duration + sex + age + race +
+  marital + smokes + diet + cancer + employed + cycle_year + education +
+  PIR_cat + BMI_cat + alcohol
+
+pool_chisq_D2 <- function(dk, df) {
+  m <- length(dk); rk <- (1 + 1/m) * var(sqrt(dk))
+  D <- max((mean(dk) / df - (m + 1) / (m - 1) * rk) / (1 + rk), 0)
+  df2 <- df^(-3/m) * (m - 1) * (1 + 1/rk)^2
+  pf(D, df, df2, lower.tail = FALSE)
+}
+
+prep_imp <- function(i) {
+  impdata_filtered |>
+    filter(.imp == i, ineligible == 0, !is.na(followup), followup > 0,
+           !is.na(survey.weight), survey.weight > 0) |>
+    mutate(w_norm   = survey.weight / mean(survey.weight),      # normalized weights
+           duration = relevel(factor(duration), ref = "Normal"))
+}
+
+fit_imp <- function(d) {
+  f <- cox_formula; environment(f) <- environment()
+  coxph(f, data = d, weights = w_norm, cluster = interaction(strata, psu),
+        model = TRUE, x = TRUE)
+}
+
+imps <- setdiff(sort(unique(impdata_filtered$.imp)), 0)
+fits <- map(imps, ~ fit_imp(prep_imp(.x)))                     # every imputation
+
+# ---- 1. PH tests: range across imputations + pooled p ----
+zph_list <- map(fits, cox.zph, transform = "km", terms = TRUE)
+
+ph_summary <- map_dfr(rownames(zph_list[[1]]$table), function(tm) {
+  p     <- map_dbl(zph_list, ~ .x$table[tm, "p"])
+  chisq <- map_dbl(zph_list, ~ .x$table[tm, "chisq"])
+  tibble(term = tm,
+         p_min = min(p), p_max = max(p),
+         p_pooled = pool_chisq_D2(chisq, zph_list[[1]]$table[tm, "df"]))
+})
+print(ph_summary, n = Inf)
+write.csv(ph_summary, "PH_schoenfeld_summary.csv", row.names = FALSE)
+
+# ---- 2. Figure: asthma, short and long sleep (first imputation) ----
+zph1 <- cox.zph(fits[[1]], transform = "km", terms = FALSE)
+b1   <- coef(fits[[1]])
+print(rownames(zph1$table))        
+
+vars   <- c("active_asthma", "durationShort", "durationLong")
+titles <- c("Active asthma", "Short sleep (vs normal)", "Long sleep (vs normal)")
+
+png("Supp_Fig_Schoenfeld.png", width = 12, height = 4, units = "in", res = 300)
+par(mfrow = c(1, 3))
+for (i in seq_along(vars)) {
+  idx <- which(rownames(zph1$table) == vars[i])
+  if (length(idx) != 1) { warning("Not found: ", vars[i]); next }
+  plot(zph1[idx], resid = FALSE, se = TRUE, lwd = 2,
+       main = sprintf("%s (p = %.2f)", titles[i], zph1$table[idx, "p"]),
+       xlab = "Follow-up time (months)", ylab = "Estimated log hazard ratio, β(t)")
+  abline(h = b1[vars[i]], col = "red", lty = 2)
+  abline(h = 0, col = "grey50", lty = 3)
+}
+dev.off()
+
+```
+
+
+
+
+# Step 5:Constructing a table 1: Descriptive analysis
+
+```{r}
+
+library(dplyr)
+library(survey)
+library(gtsummary)
+
+cohort <- nhanes_cleaned %>%
+  filter(age >= 20, age <= 79, !is.na(death), !is.na(followup), followup > 0,
+         !is.na(survey.weight), survey.weight > 0)
+
+
+library(dplyr)
+library(survey)
+library(gtsummary)
+
+# 1. Data: full sample, labelled, with a flag for the analytic cohort
+t1_full <- cohort %>%
+  filter(!is.na(survey.weight)) %>%
+  mutate(
+    in_cohort  = SEQN %in% cohort$SEQN,          # analytic cohort: 35,569
+    death      = factor(death, levels = c(0, 1), labels = c("Alive", "Died")),
+    sex        = factor(sex,   levels = c(1, 2), labels = c("Male", "Female")),
+    cycle_year = factor(cycle_year)
+  )
+
+# 2. Survey design on the full sample, then restrict to the cohort
+des_t1 <- svydesign(ids = ~psu, strata = ~strata, weights = ~survey.weight,
+                    nest = TRUE, data = t1_full)
+des_t1 <- subset(des_t1, in_cohort)
+
+# 3. Variables and labels
+vars <- c("followup", "age", "sex", "race", "marital", "education", "PIR_cat",
+          "employed", "smokes", "alcohol", "diet", "BMI_cat",
+          "duration", "ever_asthma", "active_asthma", "emergency_asthma",
+          "cancer", "cvd", "copd", "phq9", "cycle_year")
+
+labels <- list(
+  followup         ~ "Follow-up, months",
+  age              ~ "Age, years",
+  sex              ~ "Sex",
+  race             ~ "Race and ethnicity",
+  marital          ~ "Marital status",
+  education        ~ "Education",
+  PIR_cat          ~ "Income-to-poverty ratio",
+  employed         ~ "Employed",
+  smokes           ~ "Ever smoker",
+  alcohol          ~ "Alcohol use",
+  diet             ~ "Self-rated diet quality",
+  BMI_cat          ~ "Body mass index",
+  duration         ~ "Sleep duration",
+  ever_asthma      ~ "Ever told had asthma",
+  active_asthma    ~ "Active asthma",
+  emergency_asthma ~ "ED or urgent care visit for asthma, past 12 months",
+  cancer           ~ "History of cancer",
+  cvd              ~ "Cardiovascular disease",
+  copd             ~ "COPD",
+  phq9             ~ "PHQ-9 score",
+  cycle_year       ~ "Survey cycle"
+)
+
+# 4. Unweighted numbers of participants for the column headers
+n_tab   <- table(des_t1$variables$death)
+fmt_n   <- function(x) format(as.integer(x), big.mark = ",")
+
+# 5. Table 1: unweighted n (weighted %), weighted mean (SD)
+tbl1 <- tbl_svysummary(
+  des_t1,
+  by        = death,
+  include   = all_of(vars),
+  statistic = list(all_continuous()  ~ "{mean} ({sd})",
+                   all_categorical() ~ "{n_unweighted} ({p}%)"),
+  label     = labels,
+  missing   = "ifany",
+  missing_text = "Missing",
+  missing_stat = "{N_miss_unweighted}"
+) %>%
+  add_overall() %>%
+  bold_labels() %>%
+  modify_header(
+    label  ~ "**Characteristic**",
+    stat_0 ~ paste0("**Overall**  \nN = ", fmt_n(sum(n_tab))),
+    stat_1 ~ paste0("**Alive**  \nN = ",   fmt_n(n_tab["Alive"])),
+    stat_2 ~ paste0("**Died**  \nN = ",    fmt_n(n_tab["Died"]))
+  ) %>%
+  modify_footnote(all_stat_cols() ~ paste(
+    "Unweighted n (survey-weighted %) for categorical variables;",
+    "survey-weighted mean (SD) for continuous variables.",
+    "Missing values are unweighted counts; percentages exclude missing values.",
+    "Estimates account for the NHANES complex sampling design",
+    "(MEC examination weights, strata and primary sampling units)."))
+
+tbl1
+
+# 6. Checks
+sum(n_tab)      
+n_tab["Died"]   
+
+# 7. Save to Word
+tbl1 %>%
+  as_flex_table() %>%
+  flextable::save_as_docx(path = "table_one.docx")
+
+```
+
+
+
+# Step 6: Primary Analysis
+
+## a)Fitting unadjusted model (active asthma)
+
+```{r}
+
+unadj.active <- with(design_analytic_main,
+                   svycoxph(Surv(followup, death) ~ active_asthma  ))
+
+
+# Pool the results from the list of model fits using Rubin's Rules.
+pooled_results <- pool(unadj.active)
+
+
+# Display the final, pooled results.
+print("--- Final unadjusted Cox Model Results  ---")
+
+# Final Adjusted Cox Model Results (from Pooled Imputed Data)
+summary(pooled_results, conf.int = TRUE, exponentiate = TRUE)
+```
+
+
+## b) Fitting adjusted Model
+```{r}
+
+adj.active <- with(design_analytic_main,
+                   svycoxph(Surv(followup, death) ~ active_asthma + sex+ age + race + 
+                              marital + smokes + diet + cancer + employed + 
+                              cycle_year + education + PIR_cat + BMI_cat + alcohol ))
+
+
+
+# Pool the results from the list of model fits using Rubin's Rules.
+pooled_results <- pool(adj.active)
+
+
+# Display the final, pooled results.
+print("--- Final adjusted Cox Model Results ---")
+
+# Final Adjusted Cox Model Results (from Pooled Imputed Data)
+summary(pooled_results, conf.int = TRUE, exponentiate = TRUE)
+```
+
+
+## c)Relevel duration once, outside the model
+```{r}
+design_analytic_main <- update(
+  design_analytic_main,
+  duration = relevel(duration, ref = "Normal")
+)
+
+```
+
+
+
+## d) Fit the interaction model
+```{r}
+
+int_active_mira <- with(
+  design_analytic_main,
+  svycoxph(
+    Surv(followup, death) ~ 
+      active_asthma * duration +                
+      sex + age + race + 
+      marital + smokes + diet + cancer + employed +
+      cycle_year + education + PIR_cat + BMI_cat + alcohol
+  )
+)
+
+
+# Pooling and checks 
+pooled_results <- pool(int_active_mira)
+summary(pooled_results, conf.int = TRUE, exponentiate = TRUE)
+
+
+```
+
+
+
+## e)Testing additive interaction
+```{r}
+
+mi.list.of.svycoxph.models <- int_active_mira    
+
+
+b.list <- list(
+  b.s.1 = "active_asthma",
+  b.s.2 = "durationShort",
+  b.s.3 = "`active_asthma:durationShort`",  
+  b.l.1 = "active_asthma",
+  b.l.2 = "durationLong",
+  b.l.3 = "`active_asthma:durationLong`"   
+)
+
+
+r.list <-
+  list(r.1.s = 'exp(b.s.1)',
+       r.2.s = 'exp(b.s.2)',
+       r.3.s = 'exp(b.s.1 + b.s.2 + b.s.3)',
+       r.1.l = 'exp(b.l.1)',
+       r.2.l = 'exp(b.l.2)',
+       r.3.l = 'exp(b.l.1 + b.l.2 + b.l.3)')
+
+## reri coefficients
+reri.list <-
+  list(reri.s = 'r.3.s - r.1.s - r.2.s + 1', 
+       reri.l = 'r.3.l - r.1.l - r.2.l + 1')
+
+## ap coefficients
+ap.list <- list(ap.s = 'reri.s/r.3.s', ap.l = 'reri.l/r.3.l')
+
+## si coefficients
+si.list <- list(
+  lnsi.s = 'log((r.3.s - 1)/((r.1.s - 1) + (r.2.s - 1)))',
+  lnsi.l = 'log((r.3.l - 1)/((r.1.l - 1) + (r.2.l - 1)))'
+)
+
+# The estimation procedure
+library(survey)
+library(mitools)
+
+res <- mi.list.of.svycoxph.models |>
+  lapply(svycontrast, contrast = lapply(b.list, str2expression)) |>
+  lapply(svycontrast, contrast = lapply(r.list, str2expression), add = TRUE) |>
+  lapply(svycontrast, contrast = lapply(reri.list, str2expression), add = TRUE) |>
+  lapply(svycontrast, contrast = lapply(ap.list, str2expression), add = TRUE) |>
+  lapply(svycontrast, contrast = lapply(si.list, str2expression), add = TRUE) |>
+  mitools::MIcombine() |>
+  summary(conf.int = TRUE)
+
+res
+exp(res[c("lnsi.s", "lnsi.l"), c("results", "(lower", "upper)")])   # S and its 95% CI
+
+
+res_main <- res
+
+```
+
+
+
+
+## f) Strata-Specific hazard ratios
+
+```{r}
+
+mod.1  <- with(design_analytic_main,
+                            svycoxph(Surv(followup, death) ~ active_asthma * relevel(duration, ref = "Normal") + sex + age + race + 
+                                       marital + smokes + diet + cancer + employed +
+                                       cycle_year + education + PIR_cat + BMI_cat + alcohol ))
+
+mod.2  <- with(design_analytic_main,
+                            svycoxph(Surv(followup, death) ~ active_asthma * relevel(duration, ref = "Short") + sex + age + race + 
+                                       marital + smokes + diet + cancer + employed +
+                                       cycle_year + education + PIR_cat + BMI_cat + alcohol ))
+
+mod.3  <- with(design_analytic_main,
+                            svycoxph(Surv(followup, death) ~ active_asthma * relevel(duration, ref = "Long") + sex + age + race + 
+                                       marital + smokes + diet + cancer + employed +
+                                       cycle_year + education + PIR_cat + BMI_cat  + alcohol))
+
+
+# Pool the results from the list of model fits using Rubin's Rules.
+pooled_results1 <- pool(mod.1)
+pooled_results2 <- pool(mod.2)
+pooled_results3 <- pool(mod.3)
+
+# Final results
+summary(pooled_results1, conf.int = TRUE, exponentiate = TRUE)
+summary(pooled_results2, conf.int = TRUE, exponentiate = TRUE)
+summary(pooled_results3, conf.int = TRUE, exponentiate = TRUE)
+
+```
+
+
+
+## g) Presenting the findings on forest plot
+
+Pooling Estimates to a forest plot
+
+```{r}
+library(tidyverse)
+library(mice)
+
+# ---- 1. Extract HR and 95% CI for active asthma from a pooled model ----
+get_hr <- function(pooled, label, term = "active_asthma") {
+  s  <- summary(pooled, conf.int = TRUE, exponentiate = TRUE)
+  ci <- grep("%", names(s), value = TRUE)          # the "2.5 %" and "97.5 %" columns
+  s  <- s[s$term == term, ]
+  tibble(Model = label, HR = s$estimate,
+         Conf_low = s[[ci[1]]], Conf_high = s[[ci[2]]])
+}
+
+hr_data <- bind_rows(
+  get_hr(pool(unadj.active), "Crude"),
+  get_hr(pool(adj.active),   "Adjusted"),
+  get_hr(pooled_results1,    "Normal sleep duration"),
+  get_hr(pooled_results2,    "Short sleep duration"),
+  get_hr(pooled_results3,    "Long sleep duration")
+) |>
+  mutate(Model = factor(Model, levels = rev(Model)),       # plot top-to-bottom in this order
+         label = sprintf("%.2f (%.2f–%.2f)", HR, Conf_low, Conf_high))
+
+print(hr_data)   # checks 
+
+# ---- 2. Forest plot ----
+x_text <- max(hr_data$Conf_high) * 1.15
+
+forest_plot <- ggplot(hr_data, aes(y = Model, x = HR, xmin = Conf_low, xmax = Conf_high)) +
+  geom_errorbar(width = 0.15, linewidth = 0.8, colour = "black") +
+  geom_point(shape = 18, size = 4, colour = "black") +
+  geom_vline(xintercept = 1, linetype = "dashed", linewidth = 0.6) +
+  geom_text(aes(x = x_text, label = label), hjust = 0, size = 3.5) +
+  scale_x_log10(name = "Hazard ratio (95% CI), log scale",
+                breaks = c(0.75, 1, 1.5, 2, 2.5),
+                limits = c(0.75, x_text * 1.6)) +
+  labs(title = "Active asthma and all-cause mortality") +
+  theme_minimal(base_size = 12) +
+  theme(panel.grid.major.y = element_blank(),
+        panel.grid.minor   = element_blank(),
+        axis.title.y       = element_blank(),
+        plot.title         = element_text(face = "bold"))
+
+forest_plot
+
+# ---- 3. Save ----
+ggsave("Figure_forest_active_asthma.png", forest_plot, width = 8, height = 4, dpi = 300)
+ggsave("Figure_forest_active_asthma.pdf", forest_plot, width = 8, height = 4)
+```
+
+
+
+
+## h) colored KM curves
+
+```{r}
+
+############################################################
+# Figure 3. Survey-weighted Kaplan–Meier curves by active asthma
+#           with 95% confidence bands and a risk table showing
+#           At risk / Censored / Events for each group
+############################################################
+
+library(survey)
+library(survival)
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(patchwork)  
+
+# ---------------------------------------------------------
+# 1. Data: first imputed dataset, analytic cohort
+# ---------------------------------------------------------
+
+
+dat1 <- impdata_filtered |>
+  filter(.imp == 1, ineligible == 0,
+         !is.na(followup), followup > 0, survey.weight > 0)
+
+nrow(dat1)                  
+sum(dat1$death == 1)        
+
+dat1$psu_id <- interaction(dat1$strata, dat1$psu)
+
+
+grp_labels <- c("0" = "No active asthma", "1" = "Active asthma")
+# ---------------------------------------------------------
+# 2. Weighted KM with robust (PSU-clustered) 95% CIs
+# ---------------------------------------------------------
+km_fit <- survfit(Surv(followup, death) ~ active_asthma,
+                  data      = dat1,
+                  weights   = survey.weight,
+                  cluster   = psu_id,
+                  conf.type = "log")
+
+grp <- rep(sub("active_asthma=", "", names(km_fit$strata)), km_fit$strata)
+
+km_df <- tibble(
+  time  = km_fit$time,
+  surv  = km_fit$surv,
+  lower = km_fit$lower,
+  upper = km_fit$upper,
+  grp   = grp
+) |>
+  group_by(grp) |>
+  group_modify(~ bind_rows(tibble(time = 0, surv = 1, lower = 1, upper = 1), .x)) |>
+  ungroup() |>
+  mutate(group = factor(grp_labels[grp], levels = grp_labels))
+
+# Ribbons that follow the steps
+step_ribbon <- function(d) {
+  d <- arrange(d, time)
+  n <- nrow(d)
+  tibble(
+    time  = c(d$time[1], rep(d$time[-1], each = 2)),
+    lower = c(rep(d$lower[-n], each = 2), d$lower[n]),
+    upper = c(rep(d$upper[-n], each = 2), d$upper[n])
+  )
+}
+ribbon_df <- km_df |>
+  group_by(group) |>
+  group_modify(~ step_ribbon(.x)) |>
+  ungroup()
+
+# ---------------------------------------------------------
+# 3. Risk table: At risk / Censored / Events (unweighted)
+#    At each time t: at risk + censored + events = group N
+# ---------------------------------------------------------
+max_t   <- max(km_df$time)
+t_break <- seq(0, floor(max_t / 24) * 24, by = 24)
+
+risk_long <- expand.grid(time = t_break, g = c(0, 1)) |>
+  rowwise() |>
+  mutate(
+    `At risk`  = sum(dat1$active_asthma == g & dat1$followup >= time, na.rm = TRUE),
+    `Censored` = sum(dat1$active_asthma == g & dat1$death == 0 & dat1$followup < time, na.rm = TRUE),
+    `Events`   = sum(dat1$active_asthma == g & dat1$death == 1 & dat1$followup < time, na.rm = TRUE)
+  ) |>
+  ungroup() |>
+  pivot_longer(c(`At risk`, `Censored`, `Events`), names_to = "row", values_to = "n") |>
+  mutate(
+    group = factor(grp_labels[as.character(g)], levels = grp_labels),
+    row   = factor(row, levels = c("Events", "Censored", "At risk"))   # top-to-bottom order
+  )
+
+# Check: last column should match total deaths in each group
+risk_long |> filter(time == max(t_break), row == "Events") |> print()
+
+# ---------------------------------------------------------
+# 4. Shared x-axis
+# ---------------------------------------------------------
+x_scale <- scale_x_continuous(breaks = t_break, limits = c(0, max_t),
+                              expand = expansion(mult = c(0.05, 0.02)))
+
+# ---------------------------------------------------------
+# 5. KM plot
+# ---------------------------------------------------------
+p_km <- ggplot() +
+  geom_ribbon(data = ribbon_df,
+              aes(x = time, ymin = lower, ymax = upper, fill = group),
+              alpha = 0.25) +
+  geom_step(data = km_df,
+            aes(x = time, y = surv, colour = group, linetype = group),
+            linewidth = 0.8) +
+  # Black-and-white version: replace the two colour values with "black"
+  # and the fill values with "grey50" / "grey30"
+  scale_colour_manual(values = c("No active asthma" = "#E5736A", "Active asthma" = "#1BB6C1")) +
+  scale_fill_manual(values   = c("No active asthma" = "#E5736A", "Active asthma" = "#1BB6C1")) +
+  scale_linetype_manual(values = c("No active asthma" = "solid", "Active asthma" = "dashed")) +
+  x_scale +
+  coord_cartesian(ylim = c(0.75, 1)) +          # truncated y-axis; state in caption
+  labs(x = "Months since interview", y = "Estimated survival",
+       colour = NULL, fill = NULL, linetype = NULL) +
+  theme_classic(base_size = 12) +
+  theme(legend.position = c(0.82, 0.88),
+        legend.background = element_blank(),
+        legend.key.width  = unit(1.2, "cm"))
+
+# ---------------------------------------------------------
+# 6. Risk table panel (one block per group)
+# ---------------------------------------------------------
+p_risk <- ggplot(risk_long, aes(x = time, y = row,
+                                label = format(n, big.mark = ",", trim = TRUE))) +
+  geom_text(size = 3.4) +
+  facet_wrap(~ group, ncol = 1, strip.position = "top") +
+  x_scale +
+  coord_cartesian(clip = "off") +
+  labs(x = NULL, y = NULL) +
+  theme_minimal(base_size = 11) +
+  theme(
+    panel.grid       = element_blank(),
+    axis.text.x      = element_blank(),
+    axis.text.y      = element_text(face = "italic", hjust = 1, colour = "black"),
+    strip.text       = element_text(face = "bold", hjust = 0, size = 11),
+    panel.spacing    = unit(0.6, "lines")
+  )
+
+# ---------------------------------------------------------
+# 7. Combine and save
+# ---------------------------------------------------------
+fig3 <- p_km / p_risk + plot_layout(heights = c(3, 2))
+fig3
+
+ggsave("Figure3_KM_asthma.png", fig3, width = 8, height = 8, dpi = 300)
+ggsave("Figure3_KM_asthma.pdf", fig3, width = 8, height = 8)
+
+```
+
+
+
+## i) Checking for multicollinearity/ Active asthma
+```{r}
+# For survey models, wet need to fit a linear model to check VIF
+
+library(car)
+
+# Fit a linear model with the same predictors (using one imputation)
+
+if("designs" %in% names(design_analytic_main)) {
+  single_design <- design_analytic_main$designs[[1]]  #  using mitools
+} else {
+  single_design <- design_analytic_main  # it's a single svydesign object
+}
+
+# Fit a linear model to check VIF - FIXED SYNTAX
+lm_for_vif <- svyglm(age ~ active_asthma + sex + marital + smokes + diet + 
+                      cancer + employed + cycle_year + education + PIR_cat + BMI_cat ,
+                    design = single_design) 
+
+# Calculate VIF
+vif_values <- vif(lm_for_vif)
+print("Variance Inflation Factors:")
+print(vif_values)
+
+# Identify problematic VIF values (typically > 5 or > 10)
+problematic_vif <- which(vif_values > 5)
+if(length(problematic_vif) > 0) {
+  print("Variables with VIF > 5:")
+  print(vif_values[problematic_vif])
+} else {
+  print("No multicollinearity concerns based on VIF.")
+}
+
+```
+
+## j)Absolute estimates
+```{r}
+library(survey)
+library(mitools)
+library(dplyr)
+
+# Unsplit design from the stacked imputed data (one row per person)
+allImputations_main <- imputationList(split(impdata_filtered, impdata_filtered$.imp))
+design_full_main <- svydesign(ids = ~psu, strata = ~strata, weights = ~survey.weight,
+                              nest = TRUE, data = allImputations_main)
+
+des_abs <- update(design_full_main,
+                  py  = followup / 12,
+                  grp = interaction(active_asthma, duration, sep = "_"))
+des_abs <- subset(des_abs, ineligible == 0 & survey.weight > 0 & followup > 0)
+
+# Weighted rates per 1,000 person-years
+rate_fits <- with(des_abs, svyby(~death, ~grp, denominator = ~py, FUN = svyratio))
+rate_mi   <- MIcombine(rate_fits)
+rates <- data.frame(
+  rate  = coef(rate_mi) * 1000,
+  lower = (coef(rate_mi) - 1.96 * sqrt(diag(vcov(rate_mi)))) * 1000,
+  upper = (coef(rate_mi) + 1.96 * sqrt(diag(vcov(rate_mi)))) * 1000
+)
+round(rates, 1)
+
+# Unweighted counts (first imputation)
+des_abs$designs[[1]]$variables |>
+  filter(ineligible == 0, survey.weight > 0, followup > 0) |>
+  group_by(active_asthma, duration) |>
+  summarise(n = n(), deaths = sum(death), person_years = round(sum(followup) / 12),
+            .groups = "drop")
+```
+
+
+# Step 7: Sensitivity Analysis : ever asthma as exposure 
+
+## a) Unadjusted Cox model 
+```{r}
+
+# fit the model
+
+unadj.ever <- with(design_analytic_main,
+                   svycoxph(Surv(followup, death) ~ ever_asthma  ))
+
+
+# Pool the results from the list of model fits using Rubin's Rules.
+pooled_results <- pool(unadj.ever)
+
+
+# Display the final, pooled results.
+print("--- ever unadjusted Cox Model Results  ---")
+
+# Final Adjusted Cox Model Results (from Pooled Imputed Data)
+summary(pooled_results, conf.int = TRUE, exponentiate = TRUE)
+```
+
+
+
+## b) Adjusted Cox model ---ever
+```{r}
+
+# fit the model
+
+adj.ever <- with(design_analytic_main,
+                   svycoxph(Surv(followup, death) ~ ever_asthma + sex+ age + race + 
+                              marital + smokes + diet + cancer + employed + 
+                              cycle_year + education + PIR_cat + BMI_cat + alcohol ))
+
+
+# Pool the results from the list of model fits using Rubin's Rules.
+pooled_results <- pool(adj.ever)
+
+
+# Display the final, pooled results.
+print("--- Final adjusted Cox Model Results ---")
+
+# Final Adjusted Cox Model Results (from Pooled Imputed Data)
+summary(pooled_results, conf.int = TRUE, exponentiate = TRUE)
+```
+
+
+
+## c) Cox model with interactions (ever asthma)
+```{r}
+
+int.ever <- with(design_analytic_main,
+                            svycoxph(Surv(followup, death) ~ ever_asthma * relevel(duration, ref = "Normal") + sex + age + race +
+                                       marital + smokes + diet + cancer + employed +
+                                       cycle_year + education + PIR_cat + BMI_cat + alcohol))
+
+# Pool the results from the list of model fits using Rubin's Rules.
+pooled_results <- pool(int.ever)
+
+
+# Display the final, pooled results.
+print("--- Final interactionCox Model Results ---")
+
+# Final Adjusted Cox Model Results (from Pooled Imputed Data)
+summary(pooled_results, conf.int = TRUE, exponentiate = TRUE)
+
+```
+
+
+
+
+## d) Strata-specific hazard ratios ( exposure: ever asthma)
+
+
+```{r}
+
+mod.4  <- with(design_analytic_main,
+                            svycoxph(Surv(followup, death) ~ ever_asthma * relevel(duration, ref = "Normal") + sex + age + race + 
+                                       marital + smokes + diet + cancer + employed +
+                                       cycle_year + education + PIR_cat + BMI_cat  + alcohol))
+
+mod.5  <- with(design_analytic_main,
+                            svycoxph(Surv(followup, death) ~ ever_asthma * relevel(duration, ref = "Short") + sex + age + race + 
+                                       marital + smokes + diet + cancer + employed +
+                                       cycle_year + education + PIR_cat + BMI_cat  + alcohol))
+
+mod.6  <- with(design_analytic_main,
+                            svycoxph(Surv(followup, death) ~ ever_asthma * relevel(duration, ref = "Long") + sex + age + race +
+                                       marital + smokes + diet + cancer + employed +
+                                       cycle_year + education + PIR_cat + BMI_cat  + alcohol))
+
+
+# Pool the results from the list of model fits using Rubin's Rules.
+pooled_results4 <- pool(mod.4)
+pooled_results5 <- pool(mod.5)
+pooled_results6 <- pool(mod.6)
+
+# Final results
+summary(pooled_results4, conf.int = TRUE, exponentiate = TRUE)
+summary(pooled_results5, conf.int = TRUE, exponentiate = TRUE)
+summary(pooled_results6, conf.int = TRUE, exponentiate = TRUE)
+
+```
+
+
+
+# Step 8: Sensitivity Analysis : emergency hosp for asthma as exposure
+
+## a) Unadjusted Cox model with emergency hosp with asthma
+```{r}
+
+# fit the model
+
+unadj.emergency <- with(design_analytic_main,
+                   svycoxph(Surv(followup, death) ~ emergency_asthma ))
+
+
+# Pool the results from the list of model fits using Rubin's Rules.
+pooled_results <- pool(unadj.emergency)
+
+
+# Display the final, pooled results.
+print("--- Final adjusted Cox Model Results with time ---")
+
+# Final Adjusted Cox Model Results (from Pooled Imputed Data)
+summary(pooled_results, conf.int = TRUE, exponentiate = TRUE)
+
+```
+
+
+
+## b) Adjusted Cox model with emergency hosp
+```{r}
+
+# fit the model
+
+adj.emergency <- with(design_analytic_main,
+                   svycoxph(Surv(followup, death) ~ emergency_asthma + sex+ age + race + 
+                              marital + smokes + diet + cancer + employed + 
+                              cycle_year + education + PIR_cat + BMI_cat + alcohol ))
+
+
+# Pool the results from the list of model fits using Rubin's Rules.
+pooled_results <- pool(adj.emergency)
+
+
+# Display the final, pooled results.
+print("--- Final adjusted Cox Model Results ---")
+
+# Final Adjusted Cox Model Results (from Pooled Imputed Data)
+summary(pooled_results, conf.int = TRUE, exponentiate = TRUE)
+
+```
+
+
+
+## c) Cox model with interactions (emergency asthma)
+
+```{r}
+
+int.emergency <- with(design_analytic_main,
+                            svycoxph(Surv(followup, death) ~ emergency_asthma * relevel(duration, ref = "Normal") + sex + age + race + 
+                                       marital + smokes + diet + cancer + employed +
+                                       cycle_year + education + PIR_cat + BMI_cat + alcohol ))
+
+# Pool the results from the list of model fits using Rubin's Rules.
+pooled_results <- pool(int.emergency)
+
+
+# Display the final, pooled results.
+print("--- Final interactionCox Model Results ---")
+
+# Final Adjusted Cox Model Results (from Pooled Imputed Data)
+summary(pooled_results, conf.int = TRUE, exponentiate = TRUE)
+```
+
+
+## d) Exploring effect modification by sleep duration
+
+```{r}
+mod.7  <- with(design_analytic_main,
+                            svycoxph(Surv(followup, death) ~ emergency_asthma * relevel(duration, ref = "Normal") + sex + age + race + 
+                                       marital + smokes + diet + cancer + employed +
+                                       cycle_year + education + PIR_cat + BMI_cat  + alcohol ))
+
+mod.8  <- with(design_analytic_main,
+                            svycoxph(Surv(followup, death) ~ emergency_asthma * relevel(duration, ref = "Short") + sex + age + race + 
+                                       marital + smokes + diet + cancer + employed +
+                                       cycle_year + education + PIR_cat + BMI_cat   + alcohol))
+
+mod.9  <- with(design_analytic_main,
+                            svycoxph(Surv(followup, death) ~ emergency_asthma * relevel(duration, ref = "Long") + sex + age + race + 
+                                       marital + smokes + diet + cancer + employed +
+                                       cycle_year + education + PIR_cat + BMI_cat  + alcohol))
+
+
+# Pool the results from the list of model fits using Rubin's Rules.
+pooled_results7 <- pool(mod.7)
+pooled_results8 <- pool(mod.8)
+pooled_results9 <- pool(mod.9)
+
+# Final results
+summary(pooled_results7, conf.int = TRUE, exponentiate = TRUE)
+summary(pooled_results8, conf.int = TRUE, exponentiate = TRUE)
+summary(pooled_results9, conf.int = TRUE, exponentiate = TRUE)
+```
+
+
+# Step 9: Sensitivity Analysis :  Restricting to age category 20-65
+
+## a) create a design object
+
+```{r}
+
+#1. Subsetted Design Object
+design_age_subset <- subset(design_analytic_main, age >= 20 & age <= 65)
+
+
+```
+
+
+## b) Fitting unadjusted cox model 
+```{r}
+# 2. Fit the svycoxph model on the age-restricted design
+
+unadj.active_20_65 <- with(design_age_subset,
+                                svycoxph(Surv(followup, death) ~ active_asthma ))
+
+# Pool the results from the list of model fits using Rubin's Rules.
+pooled_results <- pool(unadj.active_20_65)
+
+
+# Display the final, pooled results.
+print("--- Final adjusted Cox Model Results ---")
+
+# Final Adjusted Cox Model Results (from Pooled Imputed Data)
+summary(pooled_results, conf.int = TRUE, exponentiate = TRUE)
+
+```
+
+
+
+## c) Fitting adjusted Model
+```{r}
+
+adj.active.18_65<- with(design_age_subset,
+                   svycoxph(Surv(followup, death) ~ active_asthma + sex+ age + race + 
+                              marital + smokes + diet + cancer + employed + 
+                              cycle_year + education + PIR_cat + BMI_cat + alcohol ))
+
+
+# Pool the results from the list of model fits using Rubin's Rules.
+pooled_results <- pool(adj.active.18_65)
+
+
+# Display the final, pooled results.
+print("--- Final adjusted Cox Model Results with time ---")
+
+# Final Adjusted Cox Model Results (from Pooled Imputed Data)
+summary(pooled_results, conf.int = TRUE, exponentiate = TRUE)
+```
+
+
+## d) Cox model with interaction 
+```{r}
+
+int.active.18_65 <- with(design_age_subset,
+                            svycoxph(Surv(followup, death) ~ active_asthma * relevel(duration, ref = "Normal") + sex + age + race + 
+                                       marital + smokes + diet + cancer + employed +
+                                       cycle_year + education + PIR_cat + BMI_cat + alcohol ))
+
+# Pool the results from the list of model fits using Rubin's Rules.
+pooled_results <- pool(int.active.18_65)
+
+
+# Display the final, pooled results.
+print("--- Final interactionCox Model Results with time ---")
+
+# Final Adjusted Cox Model Results (from Pooled Imputed Data)
+summary(pooled_results, conf.int = TRUE, exponentiate = TRUE)
+```
+
+
+
+## e) Exploring effect modification by sleep duration/ Age_20-65
+
+```{r}
+
+mod.13 <- with(design_age_subset,
+                            svycoxph(Surv(followup, death) ~ active_asthma * relevel(duration, ref = "Normal") + sex + age + race + 
+                                       marital + smokes + diet + cancer + employed +
+                                       cycle_year + education + PIR_cat + BMI_cat  + alcohol ))
+
+mod.14  <- with(design_age_subset,
+                            svycoxph(Surv(followup, death) ~ active_asthma * relevel(duration, ref = "Short") + sex + age + race + 
+                                       marital + smokes + diet + cancer + employed +
+                                       cycle_year + education + PIR_cat + BMI_cat  + alcohol))
+
+mod.15  <- with(design_age_subset,
+                            svycoxph(Surv(followup, death) ~ active_asthma * relevel(duration, ref = "Long") + sex + age + race +
+                                       marital + smokes + diet + cancer + employed +
+                                       cycle_year + education + PIR_cat + BMI_cat  + alcohol))
+
+
+# Pool the results from the list of model fits using Rubin's Rules.
+pooled_results13 <- pool(mod.13)
+pooled_results14 <- pool(mod.14)
+pooled_results15 <- pool(mod.15)
+
+# Final results
+summary(pooled_results13, conf.int = TRUE, exponentiate = TRUE)
+summary(pooled_results14, conf.int = TRUE, exponentiate = TRUE)
+summary(pooled_results15, conf.int = TRUE, exponentiate = TRUE)
+
+```
+
+
+# Step 10: Sensitivity Analysis : Complete case analysis
+
+## a) Build  the design for complete case 
+
+```{r}
+
+library(dplyr)
+library(survey)
+
+# 1. List the variables that must be complete for primary model
+vars_for_model <- c(
+  "death", "followup", "survey.weight", "psu", "strata",
+  "sex", "age", "race", "marital", "smokes", "diet",
+   "active_asthma",  "cancer", "employed", "cycle_year",
+   "education", "PIR_cat", "duration", "BMI_cat", "alcohol"
+)
+
+# 2. Create complete-case analytic dataset
+d_cc <- d.analytic %>%
+  filter(if_all(all_of(vars_for_model), ~ !is.na(.)))
+
+# Quick check of how many remain
+nrow(d.analytic)
+nrow(d_cc)
+
+# 3. Define the survey design on the complete-case data
+design_cc <- svydesign(
+  ids     = ~psu,
+  strata  = ~strata,
+  weights = ~survey.weight,
+  nest    = TRUE,
+  data    = d_cc
+)
+
+```
+
+
+## b) Unadjusted Cox model with complete case
+```{r}
+## Fit the adjusted cox model on cc
+active.unadj.cc <- svycoxph(
+  Surv(followup, death) ~ 
+    active_asthma,
+  design = design_cc
+)
+
+summary(active.unadj.cc)
+```
+
+
+
+## b)  Adjusted Cox model with complete case 
+```{r}
+## Fit the adjusted cox model on cc
+active.adj.cc <- svycoxph(
+  Surv(followup, death) ~ 
+    active_asthma + sex + age + race + marital + smokes + diet + cancer +  
+    employed + cycle_year + education + PIR_cat + BMI_cat + alcohol,
+  design = design_cc
+)
+
+summary(active.adj.cc)
+
+```
+
+
+## c) Cox model w/ interaction term on complete case 
+```{r}
+## Fit the adjusted cox model on cc
+active.int.cc <- svycoxph(
+  Surv(followup, death) ~ 
+    active_asthma +  active_asthma * relevel(duration, ref = "Normal")+ sex + age + race + marital + smokes + diet + cancer + 
+    employed + cycle_year + education + PIR_cat + BMI_cat + alcohol,
+  design = design_cc
+)
+
+summary(active.int.cc)
+
+```
+
+
+
+## d) Exploring effect modification by sleep duration/ complete case dataset
+
+```{r}
+
+# Fit Model directly on the single design_cc object
+mod.16.cc <- svycoxph(Surv(followup, death) ~ active_asthma * relevel(duration, ref = "Normal") + sex + age + race + 
+                                           marital + smokes + diet + cancer + employed +
+                                           cycle_year + education + PIR_cat + BMI_cat + alcohol,
+                                  design = design_cc)
+
+# View the final results directly 
+summary(mod.16.cc, exp = TRUE)
+
+
+# Fit Model directly on the single design_cc object
+mod.17.cc <- svycoxph(Surv(followup, death) ~ active_asthma * relevel(duration, ref = "Short") + sex + age + race + 
+                                           marital + smokes + diet + cancer + employed +
+                                           cycle_year + education + PIR_cat + BMI_cat + alcohol,
+                                  design = design_cc)
+
+# View the final results directly 
+summary(mod.17.cc, exp = TRUE)
+
+
+# Fit Model directly on the single design_cc object
+mod.18.cc <- svycoxph(Surv(followup, death) ~ active_asthma * relevel(duration, ref = "Long") + sex + age + race +
+                                           marital + smokes + diet + cancer + employed +
+                                           cycle_year + education + PIR_cat + BMI_cat + alcohol,
+                                  design = design_cc)
+
+# View the final results directly 
+summary(mod.18.cc, exp = TRUE)
+
+
+```
+
+
+# Step 11: Adjusting COPD, PHQ9 and CVD
+
+## a)Fitting unadjusted model 
+
+```{r}
+
+unadj.sens11 <- with(design_analytic_main,
+                   svycoxph(Surv(followup, death) ~ active_asthma  ))
+
+
+# Pool the results from the list of model fits using Rubin's Rules.
+pooled_results <- pool(unadj.sens11)
+
+
+# Display the final, pooled results.
+print("--- Final unadjusted Cox Model Results  ---")
+
+# Final Adjusted Cox Model Results (from Pooled Imputed Data)
+summary(pooled_results, conf.int = TRUE, exponentiate = TRUE)
+```
+
+
+## b) Fitting adjusted Model
+```{r}
+
+
+adj.sens11 <- with(design_analytic_main,
+                   svycoxph(Surv(followup, death) ~ active_asthma + sex+ age + race + 
+                              marital + smokes + diet + cancer + employed + 
+                              cycle_year + education + PIR_cat + BMI_cat + alcohol+ copd + phq9 + cvd  ))
+
+
+
+# Pool the results from the list of model fits using Rubin's Rules.
+pooled_results <- pool(adj.sens11)
+
+
+# Display the final, pooled results.
+print("--- Final adjusted Cox Model Results ---")
+
+# Final Adjusted Cox Model Results (from Pooled Imputed Data)
+summary(pooled_results, conf.int = TRUE, exponentiate = TRUE)
+```
+
+
+## c)Relevel duration once, outside the model
+```{r}
+design_analytic_main <- update(
+  design_analytic_main,
+  duration = relevel(duration, ref = "Normal")
+)
+
+```
+
+
+
+## d) Fit the interaction model
+```{r}
+
+
+int_active_more <- with(
+  design_analytic_main,
+  svycoxph(
+    Surv(followup, death) ~ 
+      active_asthma * duration +                
+      sex + age + race + 
+      marital + smokes + diet + cancer + employed +
+      cycle_year + education + PIR_cat + BMI_cat  + alcohol + copd + phq9 + cvd
+  )
+)
+
+
+# Pool and check again
+pooled_results <- pool(int_active_more)
+summary(pooled_results, conf.int = TRUE, exponentiate = TRUE)
+
+
+```
+
+
+
+## e)Testing additive interaction
+```{r}
+
+b.list <- list(
+  b.s.1 = "active_asthma",
+  b.s.2 = "durationShort",
+  b.s.3 = "`active_asthma:durationShort`",  # <- backticks
+  b.l.1 = "active_asthma",
+  b.l.2 = "durationLong",
+  b.l.3 = "`active_asthma:durationLong`"    # <- backticks
+)
+
+
+## ratio coefficients (e.g., HRs)
+r.list <-
+  list(r.1.s = 'exp(b.s.1)',
+       r.2.s = 'exp(b.s.2)',
+       r.3.s = 'exp(b.s.1 + b.s.2 + b.s.3)',
+       r.1.l = 'exp(b.l.1)',
+       r.2.l = 'exp(b.l.2)',
+       r.3.l = 'exp(b.l.1 + b.l.2 + b.l.3)')
+
+## reri coefficients
+reri.list <-
+  list(reri.s = 'r.3.s - r.1.s - r.2.s + 1', 
+       reri.l = 'r.3.l - r.1.l - r.2.l + 1')
+
+## ap coefficients
+ap.list <- list(ap.s = 'reri.s/r.3.s', ap.l = 'reri.l/r.3.l')
+
+## si coefficients
+si.list <- list(
+  lnsi.s = 'log((r.3.s - 1)/((r.1.s - 1) + (r.2.s - 1)))',
+  lnsi.l = 'log((r.3.l - 1)/((r.1.l - 1) + (r.2.l - 1)))'
+)
+
+# The estimation procedure
+# NOTE: `survey::svycontrast` is used to implement the (non)linear combinations.
+library(survey)
+library(mitools)
+library(survey)
+library(mitools)
+
+mi.list.of.svycoxph.models <- int_active_more     # <-- ADD THIS LINE
+
+res <- mi.list.of.svycoxph.models |>
+  lapply(svycontrast, contrast = lapply(b.list, str2expression)) |>
+  lapply(svycontrast, contrast = lapply(r.list, str2expression), add = TRUE) |>
+  lapply(svycontrast, contrast = lapply(reri.list, str2expression), add = TRUE) |>
+  lapply(svycontrast, contrast = lapply(ap.list, str2expression), add = TRUE) |>
+  lapply(svycontrast, contrast = lapply(si.list, str2expression), add = TRUE) |>
+  mitools::MIcombine() |>
+  summary(conf.int = TRUE)
+
+res
+exp(res[c("lnsi.s", "lnsi.l"), c("results", "(lower", "upper)")])   # S and its 95% CI
+
+
+```
+
+
+
+
+## f) Strata-Specific hazard ratios
+
+```{r}
+
+mod.sens11a  <- with(design_analytic_main,
+                            svycoxph(Surv(followup, death) ~ active_asthma * relevel(duration, ref = "Normal") + sex + age + race + 
+                                       marital + smokes + diet + cancer + employed +
+                                       cycle_year + education + PIR_cat + BMI_cat  + alcohol + copd + phq9 + cvd ))
+
+mod.sens11b  <- with(design_analytic_main,
+                            svycoxph(Surv(followup, death) ~ active_asthma * relevel(duration, ref = "Short") + sex + age + race + 
+                                       marital + smokes + diet + cancer + employed +
+                                       cycle_year + education + PIR_cat + BMI_cat  + alcohol + copd + phq9 + cvd ))
+
+mod.sens11c <- with(design_analytic_main,
+                            svycoxph(Surv(followup, death) ~ active_asthma * relevel(duration, ref = "Long") + sex + age + race + 
+                                       marital + smokes + diet + cancer + employed +
+                                       cycle_year + education + PIR_cat + BMI_cat  + alcohol+ copd + phq9 + cvd ))
+
+
+# Pool the results from the list of model fits using Rubin's Rules.
+pooled_results11a <- pool(mod.sens11a)
+pooled_results11b <- pool(mod.sens11b)
+pooled_results11c <- pool(mod.sens11c)
+
+# Final results
+summary(pooled_results11a, conf.int = TRUE, exponentiate = TRUE)
+summary(pooled_results11b, conf.int = TRUE, exponentiate = TRUE)
+summary(pooled_results11c, conf.int = TRUE, exponentiate = TRUE)
+
+```
+
+
+
+# Step 12: Sensitivity analysis – excluding the first 2 years of follow-up
+
+
+## a) Build  the design 
+
+```{r}
+
+## a) Build the design excluding the first 24 months
+
+library(dplyr)
+library(survey)
+library(mitools)
+
+# 1. Define the exclusion window (months)
+lag_months <- 24
+
+# 2. Create the lagged dataset (eligible participants with >= 24 months of follow-up)
+#    Ineligible participants are kept so the design is complete; they are
+#    removed with subset() below
+impdata_lag <- impdata_filtered %>%
+  mutate(lag_excluded = ineligible == 0 & followup < lag_months)
+
+# Quick check of how many remain (first imputation)
+impdata_lag %>%
+  filter(.imp == 1, ineligible == 0, survey.weight > 0) %>%
+  summarise(before        = n(),
+            excluded      = sum(lag_excluded),
+            remaining     = sum(!lag_excluded),
+            deaths_excl   = sum(lag_excluded & death == 1),
+            deaths_remain = sum(!lag_excluded & death == 1))
+
+# 3. Define the survey design on the imputed data, then restrict
+allImputations_lag <- imputationList(split(impdata_lag, impdata_lag$.imp))
+
+design_lag <- svydesign(
+  ids     = ~psu,
+  strata  = ~strata,
+  weights = ~survey.weight,
+  nest    = TRUE,
+  data    = allImputations_lag
+)
+
+design_lag_analytic <- subset(design_lag,
+                              ineligible == 0 & survey.weight > 0 & !lag_excluded)
+
+
+```
+
+
+## b)Fitting unadjusted model (active asthma)
+
+```{r}
+
+unadj.lag <- with(design_lag_analytic,
+                   svycoxph(Surv(followup, death) ~ active_asthma  ))
+
+
+# Pool the results from the list of model fits using Rubin's Rules.
+pooled_results <- pool(unadj.lag)
+
+
+# Display the final, pooled results.
+print("--- Final unadjusted Cox Model Results  ---")
+
+# Final Adjusted Cox Model Results (from Pooled Imputed Data)
+summary(pooled_results, conf.int = TRUE, exponentiate = TRUE)
+```
+
+
+## c) Fitting adjusted Model
+```{r}
+
+
+adj.lag <- with(design_lag_analytic,
+                   svycoxph(Surv(followup, death) ~ active_asthma + sex+ age + race +
+                              marital + smokes + diet + cancer + employed + 
+                              cycle_year + education + PIR_cat + BMI_cat + alcohol ))
+
+
+
+# Pool the results from the list of model fits using Rubin's Rules.
+pooled_results <- pool(adj.lag)
+
+
+# Display the final, pooled results.
+print("--- Final adjusted Cox Model Results ---")
+
+# Final Adjusted Cox Model Results (from Pooled Imputed Data)
+summary(pooled_results, conf.int = TRUE, exponentiate = TRUE)
+```
+
+
+## d) Relevel duration once, outside the model
+```{r}
+design_lag_analytic <- update(
+  design_lag_analytic,
+  duration = relevel(duration, ref = "Normal")
+)
+
+```
+
+
+
+## e) Fit the interaction model
+```{r}
+
+
+int_active_lag <- with(
+  design_lag_analytic,
+  svycoxph(
+    Surv(followup, death) ~ 
+      active_asthma * duration +                
+      sex + age + race + 
+      marital + smokes + diet + cancer + employed +
+      cycle_year + education + PIR_cat + BMI_cat + alcohol
+  )
+)
+
+
+# Pool and check again
+pooled_results <- pool(int_active_lag)
+summary(pooled_results, conf.int = TRUE, exponentiate = TRUE)
+
+
+```
+
+
+
+## f) Strata-Specific hazard ratios
+
+```{r}
+
+mod.sens12a  <- with(design_lag_analytic,
+                            svycoxph(Surv(followup, death) ~ active_asthma * relevel(duration, ref = "Normal") + sex + age + race + 
+                                       marital + smokes + diet + cancer + employed +
+                                       cycle_year + education + PIR_cat + BMI_cat  + alcohol ))
+
+mod.sens12b  <- with(design_lag_analytic,
+                            svycoxph(Surv(followup, death) ~ active_asthma * relevel(duration, ref = "Short") + sex + age + race + 
+                                       marital + smokes + diet + cancer + employed +
+                                       cycle_year + education + PIR_cat + BMI_cat + alcohol ))
+
+mod.sens12c  <- with(design_lag_analytic,
+                            svycoxph(Surv(followup, death) ~ active_asthma * relevel(duration, ref = "Long") + sex + age + race + 
+                                       marital + smokes + diet + cancer + employed +
+                                       cycle_year + education + PIR_cat + BMI_cat  + alcohol))
+
+
+# Pool the results from the list of model fits using Rubin's Rules.
+pooled_results12a <- pool(mod.sens12a)
+pooled_results12b <- pool(mod.sens12b)
+pooled_results12c <- pool(mod.sens12c)
+
+# Final results
+summary(pooled_results12a, conf.int = TRUE, exponentiate = TRUE)
+summary(pooled_results12b, conf.int = TRUE, exponentiate = TRUE)
+summary(pooled_results12c, conf.int = TRUE, exponentiate = TRUE)
+
+
+```
+
+
+## g) Testing additive interaction
+```{r}
+
+## beta coefficients (from the regression model)
+b.list <- list(
+  b.s.1 = "active_asthma",
+  b.s.2 = "durationShort",
+  b.s.3 = "`active_asthma:durationShort`",  # <- backticks
+  b.l.1 = "active_asthma",
+  b.l.2 = "durationLong",
+  b.l.3 = "`active_asthma:durationLong`"    # <- backticks
+)
+
+
+## ratio coefficients (e.g., HRs)
+r.list <-
+  list(r.1.s = 'exp(b.s.1)',
+       r.2.s = 'exp(b.s.2)',
+       r.3.s = 'exp(b.s.1 + b.s.2 + b.s.3)',
+       r.1.l = 'exp(b.l.1)',
+       r.2.l = 'exp(b.l.2)',
+       r.3.l = 'exp(b.l.1 + b.l.2 + b.l.3)')
+
+## reri coefficients
+reri.list <-
+  list(reri.s = 'r.3.s - r.1.s - r.2.s + 1', 
+       reri.l = 'r.3.l - r.1.l - r.2.l + 1')
+
+## ap coefficients
+ap.list <- list(ap.s = 'reri.s/r.3.s', ap.l = 'reri.l/r.3.l')
+
+## si coefficients
+si.list <- list(
+  lnsi.s = 'log((r.3.s - 1)/((r.1.s - 1) + (r.2.s - 1)))',
+  lnsi.l = 'log((r.3.l - 1)/((r.1.l - 1) + (r.2.l - 1)))'
+)
+
+# The estimation procedure
+
+mi.list.of.svycoxph.models <- int_active_lag     
+
+res <- mi.list.of.svycoxph.models |>
+  lapply(svycontrast, contrast = lapply(b.list, str2expression)) |>
+  lapply(svycontrast, contrast = lapply(r.list, str2expression), add = TRUE) |>
+  lapply(svycontrast, contrast = lapply(reri.list, str2expression), add = TRUE) |>
+  lapply(svycontrast, contrast = lapply(ap.list, str2expression), add = TRUE) |>
+  lapply(svycontrast, contrast = lapply(si.list, str2expression), add = TRUE) |>
+  mitools::MIcombine() |>
+  summary(conf.int = TRUE)
+
+res
+exp(res[c("lnsi.s", "lnsi.l"), c("results", "(lower", "upper)")])   # S and its 95% CI
+
+res_lag <- res
+```
+
+# Step 13: Sensitivity analysis: excluding baseline COPD, CVD and depression
+```{r}
+
+# 1. Flag participants free of all three conditions
+design_no_comorb <- update(
+  design_analytic_main,
+  no_comorb = as.numeric(copd == 0 & cvd == 0 & phq9 < 10)
+)
+design_no_comorb <- subset(design_no_comorb, no_comorb == 1)
+
+# 2. Sample size and deaths in each imputation
+sapply(design_no_comorb$designs, function(d) {
+  v <- d$variables
+  c(n = nrow(v), deaths = sum(v$death == 1))
+})
+
+# 3. Unadjusted model
+unadj.nocomorb <- with(design_no_comorb,
+                       svycoxph(Surv(followup, death) ~ active_asthma))
+summary(pool(unadj.nocomorb), conf.int = TRUE, exponentiate = TRUE)
+
+```
+
+## Adjusted HRs (Excluding Co-morbidities)
+```{r}
+# 4. Adjusted model (same covariates as the primary analysis)
+adj.nocomorb <- with(design_no_comorb,
+                     svycoxph(Surv(followup, death) ~ active_asthma + sex + age +
+                                race + marital + smokes + diet + cancer +
+                                employed + cycle_year + education + PIR_cat +
+                                BMI_cat  + alcohol))
+summary(pool(adj.nocomorb), conf.int = TRUE, exponentiate = TRUE) |>
+  dplyr::filter(term == "active_asthma")
+
+```
+
+## Interaction (Excluding Co-morbidities)
+```{r}
+# 5. Interaction model and additive interaction
+int.nocomorb <- with(design_no_comorb,
+                     svycoxph(Surv(followup, death) ~ active_asthma * duration +
+                                sex + age + race + marital + smokes + diet + cancer +
+                                employed + cycle_year + education + PIR_cat +
+                                BMI_cat  + alcohol))
+
+res_nocomorb <- int.nocomorb |>
+  lapply(svycontrast, contrast = lapply(b.list, str2expression)) |>
+  lapply(svycontrast, contrast = lapply(r.list, str2expression), add = TRUE) |>
+  lapply(svycontrast, contrast = lapply(reri.list, str2expression), add = TRUE) |>
+  lapply(svycontrast, contrast = lapply(ap.list, str2expression), add = TRUE) |>
+  lapply(svycontrast, contrast = lapply(si.list, str2expression), add = TRUE) |>
+  mitools::MIcombine() |>
+  summary(conf.int = TRUE)
+
+res_nocomorb
+exp(res_nocomorb[c("lnsi.s", "lnsi.l"), c("results", "(lower", "upper)")])
+
+#Updating the reference group
+design_no_comorb <- update(design_no_comorb,
+                           duration = relevel(duration, ref = "Normal"))
+
+
+## c) Fit the interaction model
+
+int_active_nocomob <- with(
+  design_no_comorb,
+  svycoxph(
+    Surv(followup, death) ~ 
+      active_asthma * duration +                
+      sex + age + race + 
+      marital + smokes + diet + cancer + employed +
+      cycle_year + education + PIR_cat + BMI_cat  + alcohol
+  )
+)
+
+
+# Pool and check again
+pooled_results <- pool(int_active_nocomob )
+summary(pooled_results, conf.int = TRUE, exponentiate = TRUE)
+```
+
+## Testing Additive interaction (Excluding Co-morbidities)
+```{r}
+## Testing additive interaction
+
+mi.list.of.svycoxph.models <- int_active_nocomob     # excluding COPD, CVD, depression (~1,510 deaths)
+
+b.list <- list(
+  b.s.1 = "active_asthma",
+  b.s.2 = "durationShort",
+  b.s.3 = "`active_asthma:durationShort`",
+  b.l.1 = "active_asthma",
+  b.l.2 = "durationLong",
+  b.l.3 = "`active_asthma:durationLong`"
+)
+
+## hazard ratios
+r.list <- list(r.1.s = 'exp(b.s.1)',
+               r.2.s = 'exp(b.s.2)',
+               r.3.s = 'exp(b.s.1 + b.s.2 + b.s.3)',
+               r.1.l = 'exp(b.l.1)',
+               r.2.l = 'exp(b.l.2)',
+               r.3.l = 'exp(b.l.1 + b.l.2 + b.l.3)')
+
+## RERI
+reri.list <- list(reri.s = 'r.3.s - r.1.s - r.2.s + 1',
+                  reri.l = 'r.3.l - r.1.l - r.2.l + 1')
+
+## AP
+ap.list <- list(ap.s = 'reri.s/r.3.s', ap.l = 'reri.l/r.3.l')
+
+## ln(S)
+si.list <- list(
+  lnsi.s = 'log((r.3.s - 1)/((r.1.s - 1) + (r.2.s - 1)))',
+  lnsi.l = 'log((r.3.l - 1)/((r.1.l - 1) + (r.2.l - 1)))'
+)
+
+library(survey)
+library(mitools)
+
+res_nocomorb <- mi.list.of.svycoxph.models |>
+  lapply(svycontrast, contrast = lapply(b.list, str2expression)) |>
+  lapply(svycontrast, contrast = lapply(r.list, str2expression), add = TRUE) |>
+  lapply(svycontrast, contrast = lapply(reri.list, str2expression), add = TRUE) |>
+  lapply(svycontrast, contrast = lapply(ap.list, str2expression), add = TRUE) |>
+  lapply(svycontrast, contrast = lapply(si.list, str2expression), add = TRUE) |>
+  mitools::MIcombine() |>
+  summary(conf.int = TRUE)
+
+res_nocomorb
+exp(res_nocomorb[c("lnsi.s", "lnsi.l"), c("results", "(lower", "upper)")])   # S and its 95% CI
+
+```
+
+
+## strata-specific HRs (Excluding Co-morbidities)
+
+```{r}
+mod.excl1  <- with(
+  design_no_comorb,
+  svycoxph(
+    Surv(followup, death) ~ 
+      active_asthma * relevel(duration, ref = "Normal") +                
+      sex + age + race + 
+      marital + smokes + diet + cancer + employed +
+      cycle_year + education + PIR_cat + BMI_cat  + alcohol
+  )
+)
+
+
+mod.excl2  <- with(
+  design_no_comorb,
+  svycoxph(
+    Surv(followup, death) ~ 
+      active_asthma * relevel(duration, ref = "Short") +                
+      sex + age + race + 
+      marital + smokes + diet + cancer + employed +
+      cycle_year + education + PIR_cat + BMI_cat  + alcohol
+  )
+)
+mod.excl3  <- with(
+  design_no_comorb,
+  svycoxph(
+    Surv(followup, death) ~ 
+      active_asthma * relevel(duration, ref = "Long") +                
+      sex + age + race + 
+      marital + smokes + diet + cancer + employed +
+      cycle_year + education + PIR_cat + BMI_cat  + alcohol
+  )
+)
+# Pool the results from the list of model fits using Rubin's Rules.
+pooled_results.excl1 <- pool(mod.excl1)
+pooled_results.excl2 <- pool(mod.excl2)
+pooled_results.excl3 <- pool(mod.excl3)
+
+# Final results
+summary(pooled_results.excl1, conf.int = TRUE, exponentiate = TRUE)
+summary(pooled_results.excl2, conf.int = TRUE, exponentiate = TRUE)
+summary(pooled_results.excl3, conf.int = TRUE, exponentiate = TRUE)
+
+```
+
+
+# How many people with asthma, and how many deaths, remain after each exclusion.
+```{r}
+library(purrr)
+
+# One row per person, analytic cohort, all imputations
+cohort_imp <- impdata_filtered |>
+  filter(ineligible == 0, !is.na(followup), followup > 0, survey.weight > 0)
+
+scenarios <- list(
+  "Primary cohort"                     = quote(TRUE),
+  "Excluding COPD"                     = quote(copd == 0),
+  "Excluding cardiovascular disease"   = quote(cvd == 0),
+  "Excluding depression (PHQ-9 >= 10)" = quote(phq9 < 10),
+  "Excluding all three"                = quote(copd == 0 & cvd == 0 & phq9 < 10)
+)
+
+count_one <- function(d, cond) {
+  d |>
+    filter(!!cond) |>
+    summarise(
+      n_total        = n(),
+      deaths_total   = sum(death == 1),
+      n_asthma       = sum(active_asthma == 1),
+      deaths_asthma  = sum(death == 1 & active_asthma == 1),
+      pct_asthma_w   = 100 * weighted.mean(active_asthma == 1, survey.weight)
+    )
+}
+
+# Average across imputations (counts vary slightly because COPD, CVD and PHQ-9 were imputed)
+counts <- imap_dfr(scenarios, function(cond, label) {
+  cohort_imp |>
+    group_by(.imp) |>
+    group_modify(~ count_one(.x, cond)) |>
+    ungroup() |>
+    summarise(across(-.imp, mean)) |>
+    mutate(scenario = label, .before = 1)
+})
+
+primary <- counts |> filter(scenario == "Primary cohort")
+
+counts |>
+  mutate(
+    pct_asthma_retained = 100 * n_asthma / primary$n_asthma,
+    pct_asthma_deaths_retained = 100 * deaths_asthma / primary$deaths_asthma,
+    across(where(is.numeric), ~ round(.x, 1))
+  )
+```
+
+
+# Standardized-risk analysis
+
+```{r}
+
+############################################################
+# Adjusted 10-year mortality risks and additive interaction
+# (interaction contrast, risk-scale RERI) by active asthma and
+# sleep duration, with Rao–Wu bootstrap CIs and Rubin's rules
+#
+# Needs: impdata_filtered (stacked imputations, one row per person,
+#        with .imp, ineligible, followup, death, survey.weight,
+#        psu, strata and the model covariates)
+############################################################
+
+library(survival)
+library(survey)
+library(dplyr)
+library(purrr)
+library(flextable)
+
+options(survey.lonely.psu = "adjust")
+
+# ---------------------------------------------------------
+# Settings
+# ---------------------------------------------------------
+t0   <- 120     # 10 years, in months
+B    <- 100     # bootstrap replicates per imputation (200+ for the final run if time allows)
+imps <- 1:10    # imputed datasets used; all: setdiff(sort(unique(impdata_filtered$.imp)), 0)
+
+# Quick test first (uncomment), then rerun with the settings above
+# imps <- 1; B <- 5
+
+# Final model: interaction model (Normal sleep = reference)
+cox_int <- Surv(followup, death) ~ active_asthma * duration + sex + age + race +
+  marital + smokes + diet + cancer + employed + cycle_year + education +
+  PIR_cat + BMI_cat  + alcohol
+
+# ---------------------------------------------------------
+# 1. Standardized 10-year risks, interaction contrast and RERI
+#    in one dataset
+# ---------------------------------------------------------
+std_risks <- function(d) {
+  d <- d |> mutate(duration = relevel(factor(duration), ref = "Normal"))
+  f <- cox_int; environment(f) <- environment()
+  fit <- coxph(f, data = d, weights = survey.weight)
+
+  H0   <- basehaz(fit, centered = FALSE)
+  H0_t <- max(H0$hazard[H0$time <= t0])           # baseline cumulative hazard at 10 years
+
+  # Average predicted 10-year risk if everyone had this asthma/sleep combination
+  risk_if <- function(asthma, sleep) {
+    nd <- d
+    nd$active_asthma <- asthma
+    nd$duration <- factor(sleep, levels = levels(d$duration))
+    lp <- predict(fit, newdata = nd, type = "lp", reference = "zero")
+    weighted.mean(1 - exp(-H0_t * exp(lp)), w = d$survey.weight)
+  }
+
+  R00 <- risk_if(0, "Normal")                     # reference: no asthma, normal sleep
+  R10 <- risk_if(1, "Normal")                     # asthma only
+  out <- c(risk_NoAsthma_Normal = R00 * 100,
+           risk_Asthma_Normal   = R10 * 100)
+
+  for (s in c("Short", "Long")) {
+    R01 <- risk_if(0, s)                          # abnormal sleep only
+    R11 <- risk_if(1, s)                          # both
+    IC  <- R11 - R10 - R01 + R00                  # interaction contrast
+    out[paste0("risk_NoAsthma_", s)] <- R01 * 100 # 10-year risk, %
+    out[paste0("risk_Asthma_", s)]   <- R11 * 100
+    out[paste0("IC_", s)]            <- IC * 100  # excess deaths per 100 due to interaction
+    out[paste0("RERI_", s)]          <- IC / R00  # risk-scale RERI
+  }
+  out
+}
+
+# ---------------------------------------------------------
+# 2. Analytic cohort for one imputed dataset
+# ---------------------------------------------------------
+get_imp <- function(i) {
+  impdata_filtered |>
+    filter(.imp == i, ineligible == 0,
+           !is.na(followup), followup > 0,
+           !is.na(survey.weight), survey.weight > 0)
+}
+
+# ---------------------------------------------------------
+# 3. Rao–Wu rescaled bootstrap (subbootstrap) within one dataset
+# ---------------------------------------------------------
+rep_risks <- function(d, B) {
+  des <- svydesign(ids = ~psu, strata = ~strata, weights = ~survey.weight,
+                   nest = TRUE, data = d)
+  rep <- as.svrepdesign(des, type = "subbootstrap", replicates = B)
+  W   <- weights(rep, type = "analysis")          # n x B replicate weights
+
+  est <- std_risks(d)
+
+  thetas <- t(sapply(seq_len(ncol(W)), function(r) {
+    dr <- d
+    dr$survey.weight <- W[, r]
+    std_risks(dr[dr$survey.weight > 0, ])         # PSUs not drawn get weight 0
+  }))
+
+  v <- svrVar(thetas, scale = rep$scale, rscales = rep$rscales,
+              mse = rep$mse, coef = est)
+  list(est = est, var = diag(as.matrix(v)))
+}
+
+# ---------------------------------------------------------
+# 4. Run across imputed datasets and pool with Rubin's rules
+# ---------------------------------------------------------
+set.seed(2026)
+res <- map(imps, function(i) {
+  message("Imputation ", i)
+  rep_risks(get_imp(i), B)
+})
+
+Q    <- sapply(res, `[[`, "est")
+U    <- sapply(res, `[[`, "var")
+qbar <- rowMeans(Q)
+Tvar <- rowMeans(U) + (1 + 1 / length(imps)) * apply(Q, 1, var)
+
+pooled <- data.frame(term = names(qbar),
+                     est  = qbar,
+                     lo   = qbar - 1.96 * sqrt(Tvar),
+                     hi   = qbar + 1.96 * sqrt(Tvar),
+                     row.names = NULL)
+print(pooled |> mutate(across(c(est, lo, hi), ~ round(.x, 2))))
+
+saveRDS(list(res = res, pooled = pooled, imps = imps, B = B),
+        "absolute_risk_10yr_results.rds")
+
+# ---------------------------------------------------------
+# 5. Table A: adjusted 10-year mortality risk by group
+# ---------------------------------------------------------
+risk_tab <- pooled |>
+  filter(grepl("^risk_", term)) |>
+  mutate(asthma = if_else(grepl("_Asthma_", term), "Active asthma", "No active asthma"),
+         sleep  = factor(sub(".*_", "", term), levels = c("Normal", "Short", "Long")),
+         `Adjusted 10-year mortality risk, % (95% CI)` =
+           sprintf("%.1f (%.1f–%.1f)", est, lo, hi)) |>
+  arrange(desc(asthma == "No active asthma"), sleep) |>
+  select(`Active asthma` = asthma, `Sleep duration` = sleep,
+         `Adjusted 10-year mortality risk, % (95% CI)`)
+
+ft_risk <- flextable(risk_tab) |>
+  set_caption("Table S[X]. Adjusted 10-year mortality risk by active asthma and sleep duration") |>
+  add_footer_lines(paste(
+    "Standardized 10-year risks from a survey-weighted Cox model including an active asthma ×",
+    "sleep duration interaction, adjusted for sex, age, race/ethnicity, marital status, smoking,",
+    "diet quality, cancer, employment, survey cycle, education, poverty-income ratio, BMI category,",
+    "and alcohol use. 95% CIs from a rescaled (Rao–Wu) bootstrap of primary",
+    "sampling units within strata, pooled across imputed datasets using Rubin's rules.")) |>
+  autofit()
+
+ft_risk
+save_as_docx(ft_risk, path = "Table_S_10yr_risk_by_group.docx")
+
+# ---------------------------------------------------------
+# 6. Table B: additive interaction on the absolute-risk scale
+# ---------------------------------------------------------
+fmt <- function(term, digits = 2) {
+  r <- pooled[pooled$term == term, ]
+  sprintf(paste0("%.", digits, "f (%.", digits, "f to %.", digits, "f)"), r$est, r$lo, r$hi)
+}
+
+int_tab <- data.frame(
+  Measure = c("Excess deaths per 100 due to interaction (interaction contrast)",
+              "Risk-scale RERI"),
+  `Short sleep` = c(fmt("IC_Short"), fmt("RERI_Short")),
+  `Long sleep`  = c(fmt("IC_Long"),  fmt("RERI_Long")),
+  check.names = FALSE
+)
+
+ft_int <- flextable(int_tab) |>
+  set_caption("Table S[Y]. Additive interaction between active asthma and sleep duration on the 10-year absolute-risk scale") |>
+  add_footer_lines(paste(
+    "Interaction contrast = R11 − R10 − R01 + R00, where R are standardized 10-year risks;",
+    "risk-scale RERI = interaction contrast / R00. Reference: no active asthma with normal sleep.",
+    "Null value 0 for both. 95% CIs from a rescaled (Rao–Wu) bootstrap pooled across imputed",
+    "datasets using Rubin's rules.")) |>
+  autofit()
+
+ft_int
+save_as_docx(ft_int, path = "Table_S_additive_interaction_10yr.docx")
+
+
+```
+
+
+
