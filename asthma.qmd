@@ -2,7 +2,7 @@
 title: "Asthma, sleep and mortality in US adults"
 subtitle: "A plain-language summary of findings from NHANES 2005–2018"
 author: "Corneille Ntihabose and co-authors"
-date: 2026 26, 2026
+date: December 26, 2026
 format:
   html:
     theme: cosmo
@@ -10,7 +10,7 @@ format:
     toc-location: left
     toc-title: "On this page"
     number-sections: false
-    embed-resources: true        # one self-contained HTML file, easy to share or host
+    embed-resources: true       
     code-fold: true
     code-summary: "Show code"
     fig-align: center
