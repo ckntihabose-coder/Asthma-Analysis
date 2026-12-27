@@ -1,9 +1,8 @@
 ---
 title: "Asthma, sleep and mortality in US adults"
 subtitle: "A plain-language summary of findings from NHANES 2005–2018"
-author: "Corneille [Surname] and co-authors"
-date: today
-date-format: "MMMM D, YYYY"
+author: "Corneille Ntihabose and co-authors"
+date: 2026 26, 2026
 format:
   html:
     theme: cosmo
@@ -209,7 +208,7 @@ kt$rates |>
 
 **Full article:** [Journal name, year, DOI — add when published]
 
-**Contact:** [corresponding author email or institutional page]
+**Contact:** nckilly@student.ubc.ca, ckntihabose@gmail.com. Vancouver, BC V6T 2C6, Canada.
 
 **Data source:** National Center for Health Statistics. National Health and Nutrition Examination Survey and Linked Mortality Files. <https://www.cdc.gov/nchs/nhanes/>
 
