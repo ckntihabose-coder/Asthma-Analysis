@@ -1,0 +1,67 @@
+dag {
+"Active asthma" [exposure,pos="-1.730,0.303"]
+"All-cause mortality" [outcome,pos="-0.122,0.303"]
+"Biological sex" [adjusted,pos="-1.698,0.303"]
+"Marital status" [adjusted,pos="-1.213,0.304"]
+"PHQ-9 score" [pos="-0.929,0.303"]
+"Race/ethnicity" [adjusted,pos="-0.877,0.302"]
+"Sleep duration" [pos="-0.147,0.304"]
+"heart diseases" [pos="-0.322,0.302"]
+Age [adjusted,pos="-1.426,0.302"]
+Alcohol [adjusted,pos="-0.893,0.304"]
+BMI [adjusted,pos="-1.606,0.302"]
+COPD [pos="-0.329,0.304"]
+Cancer [adjusted,pos="-1.594,0.304"]
+Diet [adjusted,pos="-0.590,0.304"]
+Education [adjusted,pos="-1.001,0.303"]
+Occupation [adjusted,pos="-0.803,0.304"]
+PIR [adjusted,pos="-0.560,0.302"]
+Smoking [adjusted,pos="-1.163,0.302"]
+"Active asthma" -> "All-cause mortality"
+"Active asthma" -> "PHQ-9 score"
+"Active asthma" -> "Sleep duration"
+"Active asthma" -> "heart diseases"
+"Active asthma" -> COPD
+"Biological sex" -> "Active asthma"
+"Biological sex" -> "All-cause mortality"
+"Biological sex" -> Cancer
+"Marital status" -> "Active asthma"
+"Marital status" -> "All-cause mortality"
+"Marital status" -> "Sleep duration"
+"Marital status" -> BMI
+"PHQ-9 score" -> "All-cause mortality"
+"Race/ethnicity" -> "Active asthma"
+"Race/ethnicity" -> "All-cause mortality"
+"Sleep duration" -> "All-cause mortality"
+"heart diseases" -> "All-cause mortality"
+Age -> "Active asthma"
+Age -> "All-cause mortality"
+Age -> "Sleep duration"
+Age -> "heart diseases"
+Age -> Cancer
+Alcohol -> "All-cause mortality"
+BMI -> "Active asthma"
+BMI -> "All-cause mortality"
+BMI -> "heart diseases"
+BMI -> Cancer
+COPD -> "All-cause mortality"
+COPD -> "heart diseases"
+Cancer -> "All-cause mortality"
+Diet -> "Active asthma"
+Diet -> "All-cause mortality"
+Diet -> "heart diseases"
+Diet -> BMI
+Diet -> Cancer
+Education -> "Active asthma"
+Education -> "All-cause mortality"
+Education -> "Sleep duration"
+Occupation -> "Active asthma"
+Occupation -> "All-cause mortality"
+Occupation -> "Sleep duration"
+PIR -> "Active asthma"
+PIR -> "All-cause mortality"
+PIR -> "Sleep duration"
+Smoking -> "Active asthma"
+Smoking -> "All-cause mortality"
+Smoking -> Cancer
+}
